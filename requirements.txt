@@ -1,7 +1,7 @@
 streamlit==1.56.0
-streamlit-pdf-viewer
+streamlit-pdf-viewer==0.0.30
 openai>=2.0
-pypdfium2>=4.30
+pypdfium2==5.15.2
 google-genai
 python-docx
 markdown
