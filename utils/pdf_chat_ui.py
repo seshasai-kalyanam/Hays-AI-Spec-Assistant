@@ -21,6 +21,36 @@ FOLLOWUP_MAX_WORDS = 12
 FOLLOWUP_MARKER = "this conversation"
 CITATION_SUFFIX_MARKER = " When you cite specification sections or pages"
 
+# Retrieval switch. "smart": search the question on its own, and add the earlier topic only
+# for ambiguous follow-ups. "legacy": the previous behaviour, which glues the earlier question
+# onto any message under FOLLOWUP_MAX_WORDS. Set to "legacy" to revert.
+RETRIEVAL_CONTEXT_MODE = "smart"
+# Shows a "Searched for" line under each answer so missing context is visible.
+SHOW_SEARCH_QUERY = True
+TOPIC_MAX_CHARS = 400
+SEARCH_NOTE_MAX_CHARS = 160
+
+_SECTION_REF_RE = re.compile(r"\b\d{2}\s?\d{2}\s?\d{2}\b")
+_PROJECT_PHRASE_RE = re.compile(
+    r"\bthis\s+(?:project|specification|spec|document|job|site|pdf|set)s?\b", re.IGNORECASE
+)
+_DANGLING_REF_RE = re.compile(
+    r"\b(?:it|its|that|those|these|they|them|same|above|below|other|another|again|also|"
+    r"there|here|one|ones|such|about|more|else)\b",
+    re.IGNORECASE,
+)
+_QUESTION_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "and", "or", "of", "for", "in", "on", "to", "with", "by", "from",
+        "at", "as", "is", "are", "was", "were", "be", "been", "do", "does", "did", "what",
+        "which", "who", "where", "when", "why", "how", "can", "could", "should", "would",
+        "will", "may", "must", "give", "list", "show", "me", "us", "please", "tell", "provide",
+        "any", "all", "some", "each", "this", "that", "these", "those", "it", "project",
+        "projects", "specification", "specifications", "spec", "specs", "document", "documents",
+        "about", "there", "here", "its", "not", "no", "yes",
+    }
+)
+
 
 def init_pdf_session_state() -> None:
     """Initialize Streamlit session keys for uploaded, indexed specification PDFs."""
@@ -315,8 +345,8 @@ def _is_followup(text: str) -> bool:
     return FOLLOWUP_MARKER in text.lower() or len(text.split()) < FOLLOWUP_MAX_WORDS
 
 
-def _retrieval_query(user_text: str, prior: list[dict[str, str]]) -> str:
-    """Follow-ups (draft email, show sources…) search on the last substantive question."""
+def _retrieval_query_legacy(user_text: str, prior: list[dict[str, str]]) -> str:
+    """Previous behaviour (RETRIEVAL_CONTEXT_MODE = "legacy"): glue the earlier question on."""
     base = _strip_citation_suffix(user_text)
     if not _is_followup(base):
         return base
@@ -327,6 +357,66 @@ def _retrieval_query(user_text: str, prior: list[dict[str, str]]) -> str:
         if not _is_followup(previous):
             return f"{previous}\n{base}" if len(base.split()) < FOLLOWUP_MAX_WORDS else previous
     return base
+
+
+def _content_words(text: str) -> list[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return [
+        w
+        for w in words
+        if w not in _QUESTION_STOPWORDS and (len(w) >= 3 or any(c.isdigit() for c in w))
+    ]
+
+
+def _needs_earlier_topic(user_text: str) -> bool:
+    """True when a question leans on earlier turns: it has a pronoun-style reference
+    ("that", "it", "about the 277V one") or it names fewer than two subjects."""
+    base = _strip_citation_suffix(user_text)
+    if FOLLOWUP_MARKER in base.lower():
+        return True
+    if _SECTION_REF_RE.search(base):
+        return False
+    stripped = _PROJECT_PHRASE_RE.sub(" ", base)
+    if _DANGLING_REF_RE.search(stripped):
+        return True
+    return len(_content_words(stripped)) < 2
+
+
+def _previous_topic(prior: list[dict[str, str]]) -> str | None:
+    """The most recent user question that stands on its own."""
+    for turn in reversed(prior):
+        if turn["role"] != "user":
+            continue
+        text = _strip_citation_suffix(turn["content"])
+        if text and not _needs_earlier_topic(text):
+            return text[:TOPIC_MAX_CHARS]
+    return None
+
+
+def _retrieval_plan(user_text: str, prior: list[dict[str, str]]) -> tuple[str, str | None]:
+    """Return (primary search text, optional earlier-topic search text)."""
+    if RETRIEVAL_CONTEXT_MODE == "legacy":
+        return _retrieval_query_legacy(user_text, prior), None
+    base = _strip_citation_suffix(user_text)
+    topic = _previous_topic(prior)
+    if topic is None:
+        return base, None
+    if FOLLOWUP_MARKER in base.lower():
+        # Quick actions (draft email, RFI, checklist...) work on the topic of the chat.
+        return topic, None
+    if _needs_earlier_topic(base):
+        return base, topic
+    return base, None
+
+
+def _search_note(primary: str, topic: str | None) -> str | None:
+    """Caption text that shows what was searched, or None when the note is turned off."""
+    if not SHOW_SEARCH_QUERY:
+        return None
+    note = f"Searched for: {primary[:SEARCH_NOTE_MAX_CHARS]}"
+    if topic:
+        note += f" + earlier topic: {topic[:SEARCH_NOTE_MAX_CHARS]}"
+    return note
 
 
 def generate_llm_response(
@@ -350,9 +440,14 @@ def generate_llm_response(
         if prior and prior[-1]["role"] == "user":
             prior = prior[:-1]
 
+    st.session_state.pop("last_search_note", None)
     try:
         client = get_cached_openai_client()
-        excerpts = retrieve_for_chat(client, documents, _retrieval_query(user_text, prior))
+        primary_query, topic_query = _retrieval_plan(user_text, prior)
+        st.session_state.last_search_note = _search_note(primary_query, topic_query)
+        excerpts = retrieve_for_chat(
+            client, documents, primary_query, secondary_query=topic_query
+        )
         user_message = build_chat_user_message(user_text, format_excerpts(excerpts))
         input_messages = _trimmed_history(prior) + [{"role": "user", "content": user_message}]
         instructions = st.session_state.get("system_prompt", system_prompt)

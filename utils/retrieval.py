@@ -17,6 +17,10 @@ from utils.vector_store import (
 
 CHAT_TOP_K = 8
 CHAT_CONTEXT_CHARS = 36_000
+# Ambiguous follow-ups keep part of the budget for passages from the earlier topic.
+CHAT_TOPIC_TOP_K = 4
+CHAT_TOPIC_CONTEXT_CHARS = 12_000
+CHAT_PRIMARY_CONTEXT_CHARS = CHAT_CONTEXT_CHARS - CHAT_TOPIC_CONTEXT_CHARS
 CHECKLIST_TOP_K = 4
 CHECKLIST_CONTEXT_CHARS = 80_000
 NEIGHBOR_WINDOW = 1
@@ -130,15 +134,29 @@ def retrieve_for_chat(
     client,
     documents: list[dict[str, Any]],
     query: str,
+    secondary_query: str | None = None,
 ) -> list[Excerpt]:
-    """Top hybrid hits for one question, expanded with neighboring passages."""
+    """Top hybrid hits for one question, expanded with neighboring passages.
+
+    ``query`` always leads. ``secondary_query`` (the earlier topic, for ambiguous
+    follow-ups) only adds passages that the question's own search did not already return.
+    """
     doc_ids = [d["document_id"] for d in documents]
     names = {d["document_id"]: d["file_name"] for d in documents}
-    [query_vector] = embed_queries(client, [query])
+    texts = [query] + ([secondary_query] if secondary_query else [])
+    vectors = embed_queries(client, texts)
     conn = open_search_connection()
     try:
-        hits = hybrid_search(conn, doc_ids, query_vector, query, limit=CHAT_TOP_K)
-        rows = _select_keys([hits], CHAT_CONTEXT_CHARS, conn)
+        hits = hybrid_search(conn, doc_ids, vectors[0], query, limit=CHAT_TOP_K)
+        if not secondary_query:
+            rows = _select_keys([hits], CHAT_CONTEXT_CHARS, conn)
+        else:
+            rows = _select_keys([hits], CHAT_PRIMARY_CONTEXT_CHARS, conn)
+            topic_hits = hybrid_search(
+                conn, doc_ids, vectors[1], secondary_query, limit=CHAT_TOPIC_TOP_K
+            )
+            topic_rows = _select_keys([topic_hits], CHAT_TOPIC_CONTEXT_CHARS, conn)
+            rows.update({key: row for key, row in topic_rows.items() if key not in rows})
     finally:
         close_search_connection(conn)
     return _build_excerpts(rows, names)
