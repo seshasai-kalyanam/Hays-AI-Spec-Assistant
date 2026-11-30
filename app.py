@@ -685,6 +685,7 @@ def _render_saved_messages() -> None:
             message_clean = _display_message(role, message)
             if role == "assistant":
                 render_response_with_citation_actions(message_clean, f"message_{i}")
+                _render_search_note(message_data)
                 has_log_entry = assistant_counter in st.session_state.log_entry_ids
                 feedback_buttons_fragment(
                     assistant_counter, assistant_counter, has_log_entry,
@@ -693,6 +694,13 @@ def _render_saved_messages() -> None:
                 _render_followup_buttons(i)
             else:
                 st.markdown(message_clean)
+
+
+def _render_search_note(message_data: tuple) -> None:
+    """Small "Searched for" caption. Saved turns from before this change have no note."""
+    note = message_data[3] if len(message_data) > 3 else None
+    if note:
+        st.caption(replace_dollar_with_fullwidth(note))
 
 
 def _display_message(role: str, message: str) -> str:
@@ -726,7 +734,8 @@ def _render_pending_response(current_user_email: str) -> None:
                 utils.chat_threads.refresh_thread_list(current_user_email)
                 return
 
-            st.session_state.messages.append(("assistant", final_response_clean, None))
+            search_note = st.session_state.pop("last_search_note", None)
+            st.session_state.messages.append(("assistant", final_response_clean, None, search_note))
             new_qa_index = sum(1 for m in st.session_state.messages if m[0] == "assistant") - 1
             new_log_id = st.session_state.pop("last_log_id", None)
             if new_log_id:
@@ -740,6 +749,7 @@ def _render_pending_response(current_user_email: str) -> None:
                 replace_dollar_with_fullwidth(final_response_clean),
                 f"message_{new_msg_index}",
             )
+            _render_search_note(st.session_state.messages[-1])
             feedback_buttons_fragment(
                 new_qa_index, new_qa_index, has_log_entry,
                 message_index=new_msg_index, questions=questions,
