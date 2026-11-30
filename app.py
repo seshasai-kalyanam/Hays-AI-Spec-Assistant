@@ -97,6 +97,7 @@ def _reload_project_modules():
     _reload_module_by_name("utils.allowed_users")
     _reload_module_by_name("utils.app_state")
     _reload_module_by_name("utils.chat_threads")
+    _reload_module_by_name("utils.pdf_highlight")
     pcv = _reload_module_by_name("utils.pdf_citation_viewer")
     _reload_module_by_name("utils.ui_theme")
     landing = _reload_module_by_name("utils.login_landing")

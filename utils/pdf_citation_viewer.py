@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import streamlit as st
 from streamlit_pdf_viewer import pdf_viewer
 
+from utils.pdf_highlight import HighlightResult, build_highlighted_pdf, claims_for_source
+
 # Bounded height enables the component's internal scroll area (needed when zoomed).
 PDF_VIEWER_HEIGHT_PX = 600
 
@@ -33,9 +35,6 @@ _SOURCE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _SECTION_NUMBER_RE = re.compile(r"\b\d{2}(?:\s+\d{2}){1,3}\b")
-_CONTENT_PHRASE_RE = re.compile(
-    r"\b[A-Z][\w&.'/-]*(?:\s+[A-Z0-9][\w&.'/-]*){1,5}"
-)
 
 
 def _normalize_source_line(line: str) -> str:
@@ -209,83 +208,33 @@ def _render_page_nav(slider_key: str, nav_key: str, page_count: int) -> None:
         )
 
 
-def _highlight_phrases(answer_text: str, citation: SourceCitation) -> list[str]:
-    """Section number plus a few proper names from the answer, for PDF highlights."""
-    phrases: list[str] = []
-    section = _SECTION_NUMBER_RE.search(citation.line or "")
-    if section:
-        phrases.append(section.group(0))
-    body = re.split(r"(?im)^\s*\**sources\**\s*$", answer_text or "", maxsplit=1)[0]
-    for phrase in _CONTENT_PHRASE_RE.findall(body):
-        cleaned = phrase.strip(" .")
-        if len(cleaned) < 8 or cleaned in phrases:
-            continue
-        phrases.append(cleaned)
-        if len(phrases) >= 4:
-            break
-    return phrases
+def _citation_section(citation: SourceCitation) -> str:
+    match = _SECTION_NUMBER_RE.search(citation.line or "")
+    return match.group(0) if match else ""
 
 
-def _highlight_annotations(
-    pdf_bytes: bytes, pages: list[int], phrases: list[str]
-) -> list[dict]:
-    """Yellow boxes over matching text. Coordinates use the top-left of the page."""
-    if not pdf_bytes or not pages or not phrases:
-        return []
-    try:
-        import pypdfium2 as pdfium
-    except Exception:
-        return []
-
-    annotations: list[dict] = []
-    pdf = pdfium.PdfDocument(pdf_bytes)
-    try:
-        for page_number in pages:
-            if page_number < 1 or page_number > len(pdf) or len(annotations) >= 12:
-                continue
-            page = pdf[page_number - 1]
-            page_height = float(page.get_height())
-            textpage = page.get_textpage()
-            try:
-                for phrase in phrases:
-                    if len(annotations) >= 12:
-                        break
-                    searcher = textpage.search(phrase, match_case=False)
-                    hits = 0
-                    try:
-                        while hits < 2 and len(annotations) < 12:
-                            found = searcher.get_next()
-                            if not found:
-                                break
-                            start, count = found
-                            for rect_index in range(textpage.count_rects(start, count)):
-                                left, bottom, right, top = textpage.get_rect(rect_index)
-                                annotations.append(
-                                    {
-                                        "page": page_number,
-                                        "x": round(float(left), 2),
-                                        "y": round(page_height - float(top), 2),
-                                        "width": round(max(float(right) - float(left), 4.0), 2),
-                                        "height": round(max(float(top) - float(bottom), 4.0), 2),
-                                        "color": "yellow",
-                                    }
-                                )
-                                hits += 1
-                                if hits >= 2 or len(annotations) >= 12:
-                                    break
-                    finally:
-                        searcher.close()
-            finally:
-                textpage.close()
-                page.close()
-    except Exception:
-        return annotations
-    finally:
-        pdf.close()
-    return annotations
+def _highlight_claims(answer_text: str, citation: SourceCitation) -> list[str]:
+    """Answer statements that cite this source; their wording drives the PDF highlights."""
+    return claims_for_source(
+        answer_text, _citation_section(citation), citation.page, citation.page_end
+    )
 
 
-def _open_source(pages: list[int], pdf_name: str | None, phrases: list[str]) -> None:
+@st.cache_data(show_spinner=False, max_entries=24)
+def _cached_highlight(
+    _pdf_bytes: bytes,
+    pdf_key: str,
+    pages: tuple[int, ...],
+    claims: tuple[str, ...],
+    section: str,
+) -> HighlightResult | None:
+    """Build the highlighted mini PDF once per source click (pdf_key keys the cache)."""
+    return build_highlighted_pdf(_pdf_bytes, list(pages), list(claims), section or None)
+
+
+def _open_source(
+    pages: list[int], pdf_name: str | None, claims: list[str], section: str
+) -> None:
     """Show the cited pages in the viewer and remember what to highlight."""
     selected_name = pdf_name or _select_default_pdf_name()
     if not selected_name or not pages:
@@ -294,7 +243,9 @@ def _open_source(pages: list[int], pdf_name: str | None, phrases: list[str]) -> 
     st.session_state.selected_citation_pdf = selected_name
     st.session_state.selected_citation_page = first_page
     st.session_state.selected_citation_pages = [max(1, int(page)) for page in pages]
-    st.session_state.citation_highlight_phrases = list(phrases or [])
+    st.session_state.citation_highlight_claims = list(claims or [])
+    st.session_state.citation_highlight_section = section or ""
+    st.session_state.citation_scroll_pending = True
     files_by_upload = st.session_state.get("pdf_viewer_files_by_upload") or {}
     pdf_bytes = files_by_upload.get(selected_name)
     if pdf_bytes is None:
@@ -313,7 +264,7 @@ def _open_source(pages: list[int], pdf_name: str | None, phrases: list[str]) -> 
 def _browse_single_page(slider_key: str) -> None:
     """Manual page changes leave the cited range and show one page."""
     st.session_state.selected_citation_pages = [int(st.session_state[slider_key])]
-    st.session_state.citation_highlight_phrases = []
+    st.session_state.citation_highlight_claims = []
     st.session_state.selected_citation_page = int(st.session_state[slider_key])
 
 
@@ -389,7 +340,8 @@ def _render_citation_rows(
                     args=(
                         citation.source_pages(),
                         pdf_name,
-                        _highlight_phrases(answer_text, citation),
+                        _highlight_claims(answer_text, citation),
+                        _citation_section(citation),
                     ),
                 )
 
@@ -403,6 +355,17 @@ def render_response_with_citation_actions(text: str, message_key: str) -> None:
             continue
         _render_citation_rows(content, message_key, citation_segment_index, text)
         citation_segment_index += 1
+
+
+def _render_highlight_legend(highlight: HighlightResult) -> None:
+    """One-line key for the highlight colors that are present on the shown pages."""
+    parts = []
+    if highlight.key_count:
+        parts.append(":yellow_square: Key requirement")
+    if highlight.support_count:
+        parts.append(":green_square: Supporting text")
+    if parts:
+        st.caption("   ".join(parts))
 
 
 @st.fragment
@@ -456,12 +419,35 @@ def render_pdf_page(pdf_bytes: bytes, filename: str, page: int) -> None:
     st.session_state.selected_citation_page = selected_page
     if selected_page not in source_pages:
         source_pages = [selected_page]
-    phrases = st.session_state.get("citation_highlight_phrases") or []
-    annotations = _highlight_annotations(pdf_bytes, source_pages, phrases)
+    claims = st.session_state.get("citation_highlight_claims") or []
+    scroll_pending = st.session_state.pop("citation_scroll_pending", False)
+    highlight = (
+        _cached_highlight(
+            pdf_bytes,
+            f"{filename}:{len(pdf_bytes)}",
+            tuple(source_pages),
+            tuple(claims),
+            st.session_state.get("citation_highlight_section") or "",
+        )
+        if claims
+        else None
+    )
+    if highlight:
+        _render_highlight_legend(highlight)
+        pdf_viewer(
+            highlight.pdf_bytes,
+            annotations=[highlight.anchor] if highlight.anchor else [],
+            scroll_to_annotation=1 if scroll_pending and highlight.anchor else None,
+            width="100%",
+            zoom_level=zoom_percent / 100.0,
+            show_page_separator=len(highlight.pages) > 1,
+        )
+        return
+    if claims:
+        st.caption("No matching passage found to highlight on these pages.")
     pdf_viewer(
         pdf_bytes,
         pages_to_render=source_pages,
-        annotations=annotations,
         width="100%",
         zoom_level=zoom_percent / 100.0,
         show_page_separator=len(source_pages) > 1,
