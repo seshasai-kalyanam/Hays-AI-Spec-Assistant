@@ -10,3 +10,4 @@ psycopg2-binary
 Authlib==1.6.11
 pytest
 pypdf
+pymupdf

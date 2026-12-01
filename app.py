@@ -51,6 +51,7 @@ from utils.pdf_citation_viewer import (
 )
 from utils.questions import questions
 from utils.text_cleanup import clean_llm_response, remove_context_tags, strip_html_tags
+from utils.top_nav import render_top_menu
 
 
 def _use_importlib_reloads() -> bool:
@@ -566,6 +567,7 @@ def main():
 
     utils.app_state.bootstrap()
     utils.ui_theme.inject_gpt_inspired_layout_css()
+    render_top_menu()
 
     if st.session_state.get("selected_model") not in CHAT_MODELS:
         st.session_state.selected_model = DEFAULT_CHAT_MODEL

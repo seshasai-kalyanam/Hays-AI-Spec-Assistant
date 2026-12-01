@@ -81,8 +81,11 @@ def stream_chat_reply(
     model: str,
     instructions: str,
     input_messages: list[dict[str, str]],
+    on_usage: Callable[[Any], None] | None = None,
 ) -> Generator[str, None, None]:
-    """Stream assistant text; yields the accumulated reply after each delta."""
+    """Stream assistant text; yields the accumulated reply after each delta.
+
+    `on_usage` receives the completed response object (token usage) when the stream ends."""
     stream = _create_response(
         client,
         reasoning_effort=CHAT_REASONING_EFFORT,
@@ -97,6 +100,8 @@ def stream_chat_reply(
         if event_type == "response.output_text.delta":
             full += event.delta or ""
             yield full
+        elif event_type == "response.completed" and on_usage:
+            on_usage(event.response)
         elif event_type in ("response.failed", "error"):
             detail = getattr(getattr(event, "response", None), "error", None) or getattr(event, "message", "")
             raise RuntimeError(f"OpenAI response failed: {detail}")

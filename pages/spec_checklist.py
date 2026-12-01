@@ -46,6 +46,7 @@ from utils.results_form import (
     is_checklist_answered_value,
     run_checklist_batch_autofill,
 )
+from utils.top_nav import render_top_menu
 from utils.ui_theme import inject_gpt_inspired_layout_css
 
 FILTER_INFORMATION_NOT_FOUND_IN_KB = "Not found in specification"
@@ -1753,6 +1754,7 @@ def main() -> None:
     if not render_guest_email_gate():
         st.stop()
     inject_gpt_inspired_layout_css()
+    render_top_menu()
 
     init_pdf_session_state()
     fields = get_active_checklist_fields()
