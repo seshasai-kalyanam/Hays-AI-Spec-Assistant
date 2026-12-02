@@ -14,14 +14,13 @@ Allowed Callback URLs (must match `[auth].redirect_uri` exactly):
 
 - Local default: `http://localhost:8501/oauth2callback`
 - If Streamlit binds another port (the terminal prints the URL), add that port as well, e.g. `http://localhost:8502/oauth2callback`
-- Streamlit Community Cloud: `https://YOUR-APP.streamlit.app/~/+/oauth2callback`  
-  Current production hostname from the previous README: `https://hays-ai-spec-assistant-feqtolhixqjrsbc47rppmm.streamlit.app/~/+/oauth2callback`
+- Streamlit Community Cloud (`dev_v2` app): `https://dev-v2-hays-ai-spec-assistant-jnoscglij4uhvg2pcetwqp.streamlit.app/~/+/oauth2callback`
 
 Allowed Logout URLs and Allowed Web Origins:
 
 - `http://localhost:8501`
 - `http://localhost:8502` (if used)
-- `https://YOUR-APP.streamlit.app`
+- `https://dev-v2-hays-ai-spec-assistant-jnoscglij4uhvg2pcetwqp.streamlit.app`
 
 ## Secrets / variable names (no values in git)
 
