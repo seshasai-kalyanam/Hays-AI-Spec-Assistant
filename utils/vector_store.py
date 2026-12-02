@@ -158,23 +158,71 @@ def file_hash(pdf_bytes: bytes) -> str:
     return hashlib.sha256(pdf_bytes).hexdigest()
 
 
-def find_ready_document(pdf_hash: str) -> dict[str, Any] | None:
-    """Return a fully embedded document for this file hash and embedding config, if any."""
+def list_ready_documents(limit: int = 50) -> list[dict[str, Any]]:
+    """Ready vector indexes on this database (for attaching a catalog row without re-embedding)."""
     ensure_vector_schema()
     t = _tables()
     conn = _connect()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                f"""SELECT id, page_count, chunk_count FROM "{t['documents']}"
+                f"""SELECT id, file_name, file_hash, page_count, chunk_count
+                    FROM "{t['documents']}"
+                    WHERE status = 'ready'
+                    ORDER BY updated_at DESC
+                    LIMIT %s""",
+                (limit,),
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                "document_id": str(row[0]),
+                "file_name": row[1],
+                "file_hash": row[2],
+                "page_count": row[3],
+                "chunk_count": row[4],
+            }
+            for row in rows
+        ]
+    finally:
+        _return_connection(conn)
+
+
+def find_ready_document(pdf_hash: str) -> dict[str, Any] | None:
+    """Return a fully embedded document for this file hash, if any.
+
+    Prefer the current embedding model/dims, then any ready row with the same
+    hash so a production-copied index can be reused without re-embedding.
+    """
+    ensure_vector_schema()
+    t = _tables()
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""SELECT id, page_count, chunk_count, file_name FROM "{t['documents']}"
                     WHERE file_hash = %s AND embedding_model = %s AND embedding_dims = %s
                       AND status = 'ready'""",
                 (pdf_hash, OPENAI_EMBEDDING_MODEL, OPENAI_EMBEDDING_DIMENSIONS),
             )
             row = cur.fetchone()
+            if not row:
+                cur.execute(
+                    f"""SELECT id, page_count, chunk_count, file_name FROM "{t['documents']}"
+                        WHERE file_hash = %s AND status = 'ready'
+                        ORDER BY chunk_count DESC NULLS LAST, updated_at DESC
+                        LIMIT 1""",
+                    (pdf_hash,),
+                )
+                row = cur.fetchone()
         if not row:
             return None
-        return {"document_id": str(row[0]), "page_count": row[1], "chunk_count": row[2]}
+        return {
+            "document_id": str(row[0]),
+            "page_count": row[1],
+            "chunk_count": row[2],
+            "file_name": row[3],
+        }
     finally:
         _return_connection(conn)
 
@@ -274,6 +322,7 @@ def ingest_pdf(
     *,
     uploaded_by: str | None = None,
     on_progress: Callable[[str, float], None] | None = None,
+    on_embed_usage=None,
 ) -> dict[str, Any]:
     """Extract, chunk, embed, and store a PDF; reuse stored vectors for identical files."""
     def report(message: str, fraction: float) -> None:
@@ -303,6 +352,7 @@ def ingest_pdf(
             client,
             [c.embed_text for c in chunks],
             on_wait=lambda message: report(message, 0.2 + 0.8 * stored / max(len(chunks), 1)),
+            on_usage=on_embed_usage,
         ):
             _insert_chunk_rows(conn, document_id, chunks[start : start + len(vectors)], vectors)
             stored += len(vectors)
@@ -336,7 +386,7 @@ def _query_hash(text: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def embed_queries(client, texts: list[str]) -> list[str]:
+def embed_queries(client, texts: list[str], *, on_usage=None) -> list[str]:
     """Return halfvec literals for queries; cached in Neon so standard questions embed once."""
     ensure_vector_schema()
     t = _tables()
@@ -354,7 +404,7 @@ def embed_queries(client, texts: list[str]) -> list[str]:
         missing = [(h, text) for h, text in zip(hashes, texts) if h not in literals]
         if missing:
             unique = list(dict(missing).items())
-            vectors = embed_texts(client, [text for _, text in unique])
+            vectors = embed_texts(client, [text for _, text in unique], on_usage=on_usage)
             new_rows = [(h, _vector_literal(v)) for (h, _), v in zip(unique, vectors)]
             literals.update(dict(new_rows))
             with conn.cursor() as cur:

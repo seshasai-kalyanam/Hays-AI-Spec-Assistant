@@ -135,6 +135,8 @@ def retrieve_for_chat(
     documents: list[dict[str, Any]],
     query: str,
     secondary_query: str | None = None,
+    *,
+    on_embed_usage=None,
 ) -> list[Excerpt]:
     """Top hybrid hits for one question, expanded with neighboring passages.
 
@@ -144,7 +146,7 @@ def retrieve_for_chat(
     doc_ids = [d["document_id"] for d in documents]
     names = {d["document_id"]: d["file_name"] for d in documents}
     texts = [query] + ([secondary_query] if secondary_query else [])
-    vectors = embed_queries(client, texts)
+    vectors = embed_queries(client, texts, on_usage=on_embed_usage)
     conn = open_search_connection()
     try:
         hits = hybrid_search(conn, doc_ids, vectors[0], query, limit=CHAT_TOP_K)

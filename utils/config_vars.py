@@ -21,12 +21,13 @@ LOGIN_PAGE_INTRO = """Query and review construction specification documents for 
 Upload specification PDFs on the home page. Chat answers and checklist auto-fill stay grounded in those documents—with section and page references where applicable."""
 
 LOGIN_PAGE_FEATURES_CHAT = """
-- **PDF upload** — one or more specification PDFs on Home; the same files are used on the checklist page
-- **Interactive chat** — grounded answers over uploaded PDFs; optional higher-reasoning model in **Settings**
+- **Document catalog** — select Department → Project → Document; no re-upload on each visit
+- **Interactive chat** — grounded answers over the selected specification; optional higher-reasoning model in **Settings**
 - **Quick follow-ups** — draft email, draft RFI, make checklist, show source excerpts, find related sections
 - **Response feedback** — helpful / not helpful per answer
 - **Collected Responses** — save, edit, and export replies as Markdown or Word
-- **Recents** — reopen prior threads, start a new chat, rename inline, soft-delete from visible history
+- **Recents** — reopen prior threads for the selected document, start a new chat, rename inline, soft-delete from visible history
+- **AI cost** — estimated API cost under each new assistant response
 """
 
 LOGIN_PAGE_FEATURES_CHECKLIST = f"""
@@ -38,7 +39,7 @@ LOGIN_PAGE_FEATURES_CHECKLIST = f"""
 """
 
 LOGIN_PAGE_SIGN_IN_NOTE = """
-Sign in with your authorized Hays account (Auth0). Prompt and response activity may be logged when logging is enabled.
+Sign in with your authorized Hays organizational account (Auth0). Prompt, response, and estimated AI usage may be logged.
 """
 
 CHAT_MODELS = list(OPENAI_MODELS)
@@ -55,7 +56,7 @@ Query and review construction document specifications for electrical and related
 
 **Specifications chat**
 
-- **PDF upload** — one or more specification PDFs on Home (thousands of pages supported); the same files are used on the checklist page
+- **Document catalog** — administrators publish specification PDFs; employees select Department → Project → Document
 - **Interactive chat** — grounded answers from **{OPENAI_DEFAULT_MODEL}** over retrieved excerpts; optional **{OPENAI_PRO_MODEL}** in **Settings**
 - **Quick follow-ups** — draft email, draft RFI, make checklist, show source excerpts, find related sections
 - **Response feedback** — helpful / not helpful per answer (stored in Neon when logging is enabled)

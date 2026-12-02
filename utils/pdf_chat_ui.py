@@ -7,9 +7,13 @@ from typing import Any, Generator
 
 import streamlit as st
 
+from uuid import uuid4
+
+from utils.ai_usage import parse_openai_usage, record_usage, summarize_response
 from utils.config_vars import CHAT_MODELS, DEFAULT_CHAT_MODEL, system_prompt
+from utils.identity import current_user
 from utils.llm_errors import format_llm_error
-from utils.llm_prompts import build_chat_user_message
+from utils.llm_prompts import OPENAI_EMBEDDING_MODEL, build_chat_user_message
 from utils.openai_client import get_cached_openai_client, stream_chat_reply
 from utils.retrieval import format_excerpts, retrieve_for_chat
 from utils.text_cleanup import clean_llm_response
@@ -429,7 +433,7 @@ def generate_llm_response(
     user_text = _extract_query_text(prompt_text)
     documents = loaded_spec_documents()
     if not documents:
-        yield "Upload at least one specification PDF before asking questions."
+        yield "Select a published specification document before asking questions."
         return
 
     prior: list[dict[str, str]] = []
@@ -441,18 +445,79 @@ def generate_llm_response(
             prior = prior[:-1]
 
     st.session_state.pop("last_search_note", None)
+    st.session_state.pop("last_response_cost", None)
+    response_id = str(uuid4())
+    st.session_state["last_response_id"] = response_id
+    user = current_user() or {}
+    catalog_document_id = st.session_state.get("catalog_document_id")
+    document_version_id = st.session_state.get("active_document_version_id")
+    thread_id = st.session_state.get("active_thread_id")
+    usage_ctx = {
+        "response_id": response_id,
+        "chat_thread_id": thread_id,
+        "app_user_id": str(user["id"]) if user.get("id") else None,
+        "catalog_document_id": catalog_document_id,
+        "document_version_id": document_version_id,
+    }
+
+    def _record_embed(usage_obj) -> None:
+        tokens = parse_openai_usage(usage_obj)
+        if not tokens:
+            return
+        try:
+            record_usage(
+                category="embedding_query",
+                provider="openai",
+                model=OPENAI_EMBEDDING_MODEL,
+                tokens=tokens,
+                call_id=str(uuid4()),
+                is_embedding=True,
+                **usage_ctx,
+            )
+        except Exception:
+            return
+
     try:
         client = get_cached_openai_client()
         primary_query, topic_query = _retrieval_plan(user_text, prior)
         st.session_state.last_search_note = _search_note(primary_query, topic_query)
         excerpts = retrieve_for_chat(
-            client, documents, primary_query, secondary_query=topic_query
+            client,
+            documents,
+            primary_query,
+            secondary_query=topic_query,
+            on_embed_usage=_record_embed,
         )
         user_message = build_chat_user_message(user_text, format_excerpts(excerpts))
         input_messages = _trimmed_history(prior) + [{"role": "user", "content": user_message}]
         instructions = st.session_state.get("system_prompt", system_prompt)
-        for partial in stream_chat_reply(client, _selected_chat_model(), instructions, input_messages):
+        model = _selected_chat_model()
+
+        def _record_chat(usage_obj) -> None:
+            tokens = parse_openai_usage(usage_obj)
+            try:
+                record_usage(
+                    category="chat",
+                    provider="openai",
+                    model=model,
+                    tokens=tokens,
+                    call_id=str(uuid4()),
+                    **usage_ctx,
+                )
+            except Exception:
+                return
+
+        for partial in stream_chat_reply(
+            client, model, instructions, input_messages, on_usage=_record_chat
+        ):
             yield clean_llm_response(partial)
+        try:
+            st.session_state.last_response_cost = summarize_response(response_id)
+        except Exception:
+            st.session_state.last_response_cost = {
+                "caption": "Estimated AI response cost: unavailable",
+                "cost_status": "unavailable",
+            }
     except Exception as e:
         yield format_llm_error(e)
 

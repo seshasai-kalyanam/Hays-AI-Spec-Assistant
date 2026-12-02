@@ -81,6 +81,8 @@ def stream_chat_reply(
     model: str,
     instructions: str,
     input_messages: list[dict[str, str]],
+    *,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> Generator[str, None, None]:
     """Stream assistant text; yields the accumulated reply after each delta."""
     stream = _create_response(
@@ -97,6 +99,9 @@ def stream_chat_reply(
         if event_type == "response.output_text.delta":
             full += event.delta or ""
             yield full
+        elif event_type == "response.completed" and on_usage:
+            response = getattr(event, "response", None)
+            on_usage(getattr(response, "usage", None) if response is not None else None)
         elif event_type in ("response.failed", "error"):
             detail = getattr(getattr(event, "response", None), "error", None) or getattr(event, "message", "")
             raise RuntimeError(f"OpenAI response failed: {detail}")
@@ -111,6 +116,7 @@ def generate_json(
     *,
     schema_name: str,
     reasoning_effort: str | None = CHECKLIST_REASONING_EFFORT,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> str:
     """One-shot structured output; returns the JSON text."""
     response = _create_response(
@@ -128,6 +134,8 @@ def generate_json(
             }
         },
     )
+    if on_usage:
+        on_usage(getattr(response, "usage", None))
     return (response.output_text or "").strip()
 
 
@@ -235,7 +243,7 @@ def _embed_batch(
     *,
     on_wait: Callable[[str], None] | None = None,
     on_limited: Callable[[], None] | None = None,
-) -> list[list[float]]:
+) -> tuple[list[list[float]], Any]:
     """Embed one batch. On a rate limit, wait for the time OpenAI asks and retry."""
     for attempt in range(EMBEDDING_RATE_LIMIT_RETRIES + 1):
         try:
@@ -244,7 +252,9 @@ def _embed_batch(
                 input=batch,
                 dimensions=OPENAI_EMBEDDING_DIMENSIONS,
             )
-            return [item.embedding for item in sorted(response.data, key=lambda d: d.index)]
+            usage = getattr(response, "usage", None)
+            vectors = [item.embedding for item in sorted(response.data, key=lambda d: d.index)]
+            return vectors, usage
         except openai.RateLimitError as exc:
             if _is_quota_error(exc) or attempt == EMBEDDING_RATE_LIMIT_RETRIES:
                 raise
@@ -270,6 +280,7 @@ def iter_embedding_batches(
     texts: list[str],
     *,
     on_wait: Callable[[str], None] | None = None,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> Generator[tuple[int, list[list[float]]], None, None]:
     """Embed texts one batch at a time; yield (start_index, vectors) after each batch."""
     cleaned = [(t or " ").replace("\x00", " ") for t in texts]
@@ -280,17 +291,24 @@ def iter_embedding_batches(
 
     for start, batch in _embedding_batches(cleaned):
         started = time.monotonic()
-        vectors = _embed_batch(client, batch, on_wait=on_wait, on_limited=slow_down)
+        vectors, usage = _embed_batch(client, batch, on_wait=on_wait, on_limited=slow_down)
         if len(vectors) != len(batch):
             raise RuntimeError("OpenAI returned fewer embeddings than requested.")
+        if on_usage:
+            on_usage(usage)
         yield start, vectors
         tokens = sum(len(text) // _CHARS_PER_TOKEN + 1 for text in batch)
         _pace_embedding_request(tokens, pace["tokens_per_minute"], started)
 
 
-def embed_texts(client: OpenAI, texts: list[str]) -> list[list[float]]:
+def embed_texts(
+    client: OpenAI,
+    texts: list[str],
+    *,
+    on_usage: Callable[[Any], None] | None = None,
+) -> list[list[float]]:
     """Embed a small list of texts; preserves input order."""
     vectors: list[list[float]] = [[] for _ in texts]
-    for start, batch_vectors in iter_embedding_batches(client, texts):
+    for start, batch_vectors in iter_embedding_batches(client, texts, on_usage=on_usage):
         vectors[start : start + len(batch_vectors)] = batch_vectors
     return vectors

@@ -246,6 +246,10 @@ def generate_chat_title(
         return fallback, TITLE_STATUS_FAILED
 
 
+def _active_catalog_document_id() -> str | None:
+    return st.session_state.get("catalog_document_id") or None
+
+
 def refresh_thread_list(user_email: str) -> None:
     if not history_storage_available():
         st.session_state["thread_list"] = []
@@ -254,7 +258,8 @@ def refresh_thread_list(user_email: str) -> None:
         return
 
     page = max(0, int(st.session_state.get("chat_history_page", 0)))
-    count = count_chat_threads(user_email)
+    catalog_document_id = _active_catalog_document_id()
+    count = count_chat_threads(user_email, catalog_document_id=catalog_document_id)
     max_page = max(0, math.ceil(count / CHAT_HISTORY_PAGE_SIZE) - 1)
     page = min(page, max_page)
     st.session_state["chat_history_page"] = page
@@ -263,6 +268,7 @@ def refresh_thread_list(user_email: str) -> None:
         user_email,
         limit=CHAT_HISTORY_PAGE_SIZE,
         offset=page * CHAT_HISTORY_PAGE_SIZE,
+        catalog_document_id=catalog_document_id,
     )
     st.session_state["thread_list_loaded"] = True
 
@@ -279,7 +285,15 @@ def persist_active_thread(
     if not thread_id:
         if message_count == 0:
             return None
-        thread = create_chat_thread(user_email=user_email)
+        from utils.identity import current_user
+
+        user = current_user() or {}
+        thread = create_chat_thread(
+            user_email=user_email,
+            app_user_id=str(user["id"]) if user.get("id") else None,
+            catalog_document_id=_active_catalog_document_id(),
+            document_version_id=st.session_state.get("active_document_version_id") or None,
+        )
         if not thread:
             st.session_state["_chat_threads_table_ready"] = False
             return None
@@ -309,6 +323,9 @@ def persist_active_thread(
             title, title_status = generate_chat_title(first_user, first_assistant)
 
     state = serialize_session_thread_state()
+    from utils.identity import current_user
+
+    user = current_user() or {}
     updated = update_chat_thread(
         thread_id,
         user_email,
@@ -316,6 +333,9 @@ def persist_active_thread(
         log_entry_ids=state["log_entry_ids"],
         title=title,
         title_status=title_status,
+        catalog_document_id=_active_catalog_document_id(),
+        document_version_id=st.session_state.get("active_document_version_id") or None,
+        app_user_id=str(user["id"]) if user.get("id") else None,
     )
     if updated:
         st.session_state["last_persisted_message_count"] = message_count
@@ -376,6 +396,14 @@ def _start_new_thread(
     persist_active_thread(user_email, force=True)
     hydrate_empty_thread(None)
     st.session_state["chat_history_page"] = 0
+
+
+def isolate_chat_for_document_switch(user_email: str, model: str | None = None) -> None:
+    """Persist the current thread, then open an empty chat for the newly selected document."""
+    persist_active_thread(user_email, force=True)
+    hydrate_empty_thread(None)
+    st.session_state["chat_history_page"] = 0
+    st.session_state.pop("pending_document_switch", None)
 
 
 def consume_pending_actions(

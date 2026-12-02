@@ -8,6 +8,7 @@ from typing import Any, Dict
 import streamlit as st
 
 import utils.chat_threads
+from utils.db_schema import ensure_app_schema
 from utils.neon_utils import create_chat_table
 from utils.neon_utils import create_user_chat_threads_table
 
@@ -120,6 +121,16 @@ def _configure_logging() -> None:
     _configure_logging._done = True  # type: ignore[attr-defined]
 
 
+def _ensure_app_schema() -> None:
+    if st.session_state.get("_app_schema_ready"):
+        return
+    try:
+        ensure_app_schema()
+        st.session_state["_app_schema_ready"] = True
+    except Exception:
+        logger.exception("ensure_app_schema failed")
+
+
 def bootstrap() -> None:
     """Run per-rerun setup for this app."""
     _configure_logging()
@@ -127,3 +138,4 @@ def bootstrap() -> None:
     utils.chat_threads.init_thread_session_defaults()
     _ensure_chat_table()
     _ensure_user_chat_threads_table()
+    _ensure_app_schema()

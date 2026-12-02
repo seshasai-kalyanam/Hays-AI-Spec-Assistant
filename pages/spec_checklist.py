@@ -10,7 +10,8 @@ from pathlib import Path
 
 import streamlit as st
 
-from utils.login_landing import render_guest_email_gate
+from utils.identity import is_admin, require_authenticated_hays_user
+from utils.login_landing import render_hays_app_header
 from utils.checklist_field_state import (
     diagnose_export_alignment,
     export_values,
@@ -263,6 +264,11 @@ def _render_tools_sidebar() -> None:
         with st.expander("Tools", expanded=False):
             if st.button("Spec Checklist", key="cl_nav_checklist", width="stretch"):
                 st.switch_page("pages/spec_checklist.py")
+            if is_admin():
+                if st.button("Admin catalog", key="cl_nav_admin", width="stretch"):
+                    st.switch_page("pages/admin.py")
+                if st.button("Admin analytics", key="cl_nav_analytics", width="stretch"):
+                    st.switch_page("pages/admin_analytics.py")
         with st.expander("About this tool", expanded=False, icon=":material/help:"):
             _render_about_this_tool()
 
@@ -1750,8 +1756,7 @@ def main() -> None:
         layout="wide",
         initial_sidebar_state="expanded",
     )
-    if not render_guest_email_gate():
-        st.stop()
+    require_authenticated_hays_user()
     inject_gpt_inspired_layout_css()
 
     init_pdf_session_state()
@@ -1760,6 +1765,7 @@ def main() -> None:
     _init_session_state(fields)
     _render_tools_sidebar()
 
+    render_hays_app_header()
     _render_page_header()
     _render_llm_controls(fields)
     _render_page_metrics(fields)

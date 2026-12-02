@@ -445,8 +445,12 @@ def create_user_chat_threads_table(table_name: Optional[str] = None) -> bool:
 def create_chat_thread(
     user_email: str,
     table_name: Optional[str] = None,
+    *,
+    app_user_id: Optional[str] = None,
+    catalog_document_id: Optional[str] = None,
+    document_version_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Create a new empty user-visible chat thread."""
+    """Create a new empty user-visible chat thread, optionally pinned to a catalog document."""
     if table_name is None:
         table_name = get_chat_threads_table_name()
     conn = get_neon_connection()
@@ -457,10 +461,10 @@ def create_chat_thread(
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute(f"""
                 INSERT INTO "{table_name}"
-                    (user_email)
-                VALUES (%s)
+                    (user_email, app_user_id, catalog_document_id, document_version_id)
+                VALUES (%s, %s, %s, %s)
                 RETURNING *
-            """, (user_email,))
+            """, (user_email, app_user_id, catalog_document_id, document_version_id))
             result = cursor.fetchone()
             conn.commit()
             return dict(result) if result else None
@@ -477,8 +481,9 @@ def list_chat_threads(
     limit: int = 25,
     offset: int = 0,
     table_name: Optional[str] = None,
+    catalog_document_id: Optional[str] = None,
 ) -> list[Dict[str, Any]]:
-    """List chat threads for one user, newest first."""
+    """List chat threads for one user, newest first. Optionally pinned to one catalog document."""
     if table_name is None:
         table_name = get_chat_threads_table_name()
     conn = get_neon_connection()
@@ -487,7 +492,12 @@ def list_chat_threads(
 
     archived_clause = "" if include_archived else "AND archived_at IS NULL"
     owner_clause = _thread_owner_clause()
-    params = _thread_owner_params(user_email) + (limit, offset)
+    doc_clause = ""
+    params_list = list(_thread_owner_params(user_email))
+    if catalog_document_id:
+        doc_clause = "AND catalog_document_id = %s"
+        params_list.append(catalog_document_id)
+    params_list.extend((limit, offset))
 
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -500,13 +510,16 @@ def list_chat_threads(
                     created_at,
                     updated_at,
                     last_message_at,
-                    archived_at
+                    archived_at,
+                    catalog_document_id,
+                    document_version_id
                 FROM "{table_name}"
                 WHERE {owner_clause}
                   {archived_clause}
+                  {doc_clause}
                 ORDER BY updated_at DESC, created_at DESC
                 LIMIT %s OFFSET %s
-            """, params)
+            """, tuple(params_list))
             return [dict(row) for row in cursor.fetchall()]
     except Exception:
         return []
@@ -518,6 +531,7 @@ def count_chat_threads(
     user_email: str,
     include_archived: bool = False,
     table_name: Optional[str] = None,
+    catalog_document_id: Optional[str] = None,
 ) -> int:
     """Count chat threads for one user."""
     if table_name is None:
@@ -528,7 +542,12 @@ def count_chat_threads(
 
     archived_clause = "" if include_archived else "AND archived_at IS NULL"
     owner_clause = _thread_owner_clause()
-    params = _thread_owner_params(user_email)
+    params_list = list(_thread_owner_params(user_email))
+    doc_clause = ""
+    if catalog_document_id:
+        doc_clause = "AND catalog_document_id = %s"
+        params_list.append(catalog_document_id)
+    params = tuple(params_list)
 
     try:
         with conn.cursor() as cursor:
@@ -537,6 +556,7 @@ def count_chat_threads(
                 FROM "{table_name}"
                 WHERE {owner_clause}
                   {archived_clause}
+                  {doc_clause}
             """, params)
             result = cursor.fetchone()
             return int(result[0]) if result else 0
@@ -586,6 +606,9 @@ def update_chat_thread(
     title: Optional[str] = None,
     title_status: Optional[str] = None,
     table_name: Optional[str] = None,
+    catalog_document_id: Optional[str] = None,
+    document_version_id: Optional[str] = None,
+    app_user_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Persist the UI/session state for one active chat thread."""
     if table_name is None:
@@ -613,6 +636,15 @@ def update_chat_thread(
     if title_status is not None:
         updates.append("title_status = %s")
         values.append(title_status)
+    if catalog_document_id is not None:
+        updates.append("catalog_document_id = %s")
+        values.append(catalog_document_id)
+    if document_version_id is not None:
+        updates.append("document_version_id = %s")
+        values.append(document_version_id)
+    if app_user_id is not None:
+        updates.append("app_user_id = %s")
+        values.append(app_user_id)
 
     values.extend((thread_id, *_thread_owner_params(user_email)))
 

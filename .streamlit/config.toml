@@ -7,3 +7,24 @@ maxUploadSize = 1024
 [theme]
 base = "light"
 primaryColor = "#2E7D32"
+font = "sans-serif"
+
+[theme.light]
+primaryColor = "#2E7D32"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F6F8"
+textColor = "#31333F"
+
+[theme.light.sidebar]
+backgroundColor = "#F3F4F6"
+secondaryBackgroundColor = "#E8EAED"
+
+[theme.dark]
+primaryColor = "#4CAF50"
+backgroundColor = "#121418"
+secondaryBackgroundColor = "#1C1F26"
+textColor = "#E8EAED"
+
+[theme.dark.sidebar]
+backgroundColor = "#16181D"
+secondaryBackgroundColor = "#22252C"

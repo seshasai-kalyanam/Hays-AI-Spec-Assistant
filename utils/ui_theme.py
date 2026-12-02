@@ -1,15 +1,15 @@
-"""Optional layout/CSS tweaks for a cleaner, ChatGPT-style chat surface."""
+"""Layout CSS. Color comes from Streamlit's ⋮ menu System / Light / Dark themes."""
+
+from __future__ import annotations
 
 import streamlit as st
 
-GPT_STYLE_MARKDOWN = r"""
+_LAYOUT_CSS = r"""
 <style>
-  /* Main padding: keep below Streamlit’s top chrome so first row (logo/title) is not clipped */
   .block-container {
     padding-top: 3rem;
     padding-bottom: 1rem;
   }
-  /* Main-area title row: flex centering (replaces st.columns + st.image, which could clip the logo) */
   .hays-app-header {
     display: flex;
     align-items: center;
@@ -34,10 +34,9 @@ GPT_STYLE_MARKDOWN = r"""
     font-size: 1.375rem;
     font-weight: 600;
     line-height: 1.35;
-    color: rgb(49, 51, 63);
+    color: inherit;
     overflow: visible;
   }
-  /* Prevent Streamlit markdown wrapper from clipping custom header ascenders */
   [data-testid="stElementContainer"]:has(.hays-app-header),
   [data-testid="stMarkdownContainer"]:has(.hays-app-header) {
     overflow: visible !important;
@@ -46,18 +45,33 @@ GPT_STYLE_MARKDOWN = r"""
     min-height: 4.1rem !important;
     margin-bottom: 0.35rem !important;
   }
+  [class*='st-key-hays_chat_column'] .hays-app-header {
+    min-height: 48px;
+    gap: 0.45rem;
+  }
+  [class*='st-key-hays_chat_column'] .hays-app-header img {
+    width: 48px;
+  }
+  [class*='st-key-hays_chat_column'] .hays-app-header h3 {
+    font-size: 1.25rem;
+    line-height: 1.3;
+  }
+  [class*='st-key-hays_chat_column'] [data-testid="stElementContainer"]:has(.hays-app-header),
+  [class*='st-key-hays_chat_column'] [data-testid="stMarkdownContainer"]:has(.hays-app-header) {
+    flex: 0 0 auto !important;
+    min-height: 3.4rem !important;
+    margin-bottom: 0.2rem !important;
+  }
   [data-testid="stCaptionContainer"] {
     margin-top: 0;
     margin-bottom: 0.05rem;
   }
-  /* Main chat column: tighter block gaps */
   [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"] {
     gap: 0.3rem;
   }
   [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"] {
     margin-bottom: 0.1rem;
   }
-  /* File uploader: compact when PDFs are attached */
   [data-testid="stFileUploader"] [data-testid="stFileUploaderDropzone"] {
     padding: 0.25rem 0.5rem;
     min-height: 0;
@@ -65,7 +79,6 @@ GPT_STYLE_MARKDOWN = r"""
   [data-testid="stFileUploader"] [data-testid="stFileUploaderFile"] {
     margin-bottom: 0;
   }
-  /* Chat messages */
   [data-testid="stChatMessage"] {
     padding-top: 0.25rem;
     padding-bottom: 0.25rem;
@@ -77,13 +90,9 @@ GPT_STYLE_MARKDOWN = r"""
   [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p:last-child {
     margin-bottom: 0;
   }
-  section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #f8f8f8 0%, #f4f4f4 100%);
-  }
   section[data-testid="stSidebar"] [data-baseweb="block"] {
     font-size: 0.9rem;
   }
-  /* Chat input: softer bar */
   [data-testid="stChatInput"] {
     border-radius: 1.25rem !important;
   }
@@ -91,25 +100,18 @@ GPT_STYLE_MARKDOWN = r"""
   [data-testid="stChatInput"] input {
     border-radius: 1.25rem !important;
   }
-  /* Recents thread titles: link-like (tertiary); feedback uses main area, not sidebar */
   section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] {
     min-height: 2.1rem;
     font-weight: 400;
-    color: #0b57d0;
     text-align: left;
     justify-content: flex-start;
   }
   section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover:not(:disabled) {
     text-decoration: underline;
   }
-  section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:disabled {
-    color: #9e9e9e;
-  }
-  /* Recents list scroll: st.container(key=hays_recents_scroll, height=288) in app; padding for scrollbar */
   section[data-testid="stSidebar"] [class*='st-key-hays_recents_scroll'] {
     padding-right: 0.1rem;
   }
-  /* Standalone use (e.g. future HTML) */
   .hays-recents-scroll {
     max-height: min(42vh, 18rem);
     overflow-y: auto;
@@ -122,7 +124,6 @@ GPT_STYLE_MARKDOWN = r"""
     gap: 0.4rem 0.5rem;
     margin: 0.9rem 0 0.25rem 0;
   }
-  /* LLM Sources block: keep rows tight inside chat messages */
   [class*='st-key-hays_citation_sources'] [data-testid='stElementContainer'] {
     margin-bottom: 0 !important;
   }
@@ -143,7 +144,46 @@ GPT_STYLE_MARKDOWN = r"""
   [class*='st-key-hays_workspace'] [data-testid='stColumn'] {
     min-width: 0;
   }
-  /* Both panes fill the window. Answers scroll inside the left pane. The PDF fills the right pane. */
+  [class*='st-key-hays_spec_picker'],
+  [data-testid='stLayoutWrapper']:has([class*='st-key-hays_spec_picker']),
+  [data-testid='stElementContainer']:has([class*='st-key-hays_spec_picker']) {
+    flex: 0 0 auto !important;
+    min-height: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  [class*='st-key-hays_spec_picker'] {
+    padding: 0.35rem 0.65rem 0.4rem;
+  }
+  [class*='st-key-hays_spec_picker'] [data-testid='stElementContainer'] {
+    margin-bottom: 0.1rem !important;
+    overflow: visible !important;
+  }
+  [class*='st-key-hays_spec_picker'] [data-testid='stCaptionContainer'] {
+    margin: 0 0 0.15rem 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  [class*='st-key-hays_spec_picker'] [data-testid='stCaptionContainer'] p {
+    font-size: 0.85rem !important;
+    font-weight: 600;
+    line-height: 1.3;
+    margin: 0 !important;
+    white-space: normal;
+    overflow: visible;
+  }
+  [class*='st-key-hays_spec_picker'] [data-testid='stWidgetLabel'] {
+    margin-bottom: 0.15rem !important;
+  }
+  [class*='st-key-hays_spec_picker'] [data-testid='stWidgetLabel'] p {
+    font-size: 0.8rem !important;
+    line-height: 1.2 !important;
+    margin: 0 !important;
+  }
+  [class*='st-key-hays_spec_picker'] [data-baseweb='select'] > div {
+    min-height: 2.4rem;
+    overflow: visible;
+  }
   [data-testid='stMainBlockContainer']:has([class*='st-key-hays_workspace']) {
     height: 100vh;
     max-height: 100vh;
@@ -233,10 +273,9 @@ GPT_STYLE_MARKDOWN = r"""
     display: flex !important;
     flex-direction: column !important;
     box-sizing: border-box;
-    border: 1px solid rgba(49, 51, 63, 0.16);
+    border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
     border-radius: 0.7rem;
     padding: 0.45rem 0.7rem 0.55rem;
-    background: #fff;
     overflow-y: auto !important;
     overflow-x: hidden !important;
   }
@@ -263,4 +302,4 @@ GPT_STYLE_MARKDOWN = r"""
 
 
 def inject_gpt_inspired_layout_css() -> None:
-    st.markdown(GPT_STYLE_MARKDOWN, unsafe_allow_html=True)
+    st.markdown(_LAYOUT_CSS, unsafe_allow_html=True)

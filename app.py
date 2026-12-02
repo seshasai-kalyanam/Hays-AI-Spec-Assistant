@@ -15,10 +15,9 @@ from utils.auth0_utils import (
     get_user_attribute,
     get_user_email,
     is_user_logged_in,
-    require_allowed_domain,
-    require_login,
-    require_verified_email,
 )
+from utils.catalog_ui import render_document_picker
+from utils.identity import is_admin, require_authenticated_hays_user
 from utils.config_vars import (
     CHAT_MODELS,
     DEFAULT_CHAT_MODEL,
@@ -28,7 +27,6 @@ from utils.config_vars import (
 )
 from utils.login_landing import (
     load_privacy_policy_text,
-    render_guest_email_gate,
     render_hays_app_header,
 )
 from utils.docx_utils import convert_md_to_docx, get_docx_bytes
@@ -40,8 +38,6 @@ from utils.pdf_chat_ui import (
     get_attachment_names_for_log,
     init_pdf_session_state,
     pdf_checklist_nav_disabled,
-    process_pending_pdf_uploads,
-    render_pdf_uploader,
 )
 from utils.neon_utils import create_log_entry
 from utils.pdf_citation_viewer import (
@@ -95,6 +91,11 @@ def _reload_project_modules():
     dx = _reload_module_by_name("utils.docx_utils")
     tc = _reload_module_by_name("utils.text_cleanup")
     _reload_module_by_name("utils.allowed_users")
+    _reload_module_by_name("utils.db_schema")
+    ident = _reload_module_by_name("utils.identity")
+    _reload_module_by_name("utils.catalog")
+    _reload_module_by_name("utils.catalog_session")
+    cui = _reload_module_by_name("utils.catalog_ui")
     _reload_module_by_name("utils.app_state")
     _reload_module_by_name("utils.chat_threads")
     _reload_module_by_name("utils.pdf_highlight")
@@ -131,20 +132,17 @@ def _reload_project_modules():
     g["generate_llm_response"] = gp.generate_llm_response
     g["get_attachment_names_for_log"] = gp.get_attachment_names_for_log
     g["pdf_checklist_nav_disabled"] = gp.pdf_checklist_nav_disabled
-    g["process_pending_pdf_uploads"] = gp.process_pending_pdf_uploads
-    g["render_pdf_uploader"] = gp.render_pdf_uploader
     g["init_pdf_session_state"] = gp.init_pdf_session_state
     g["render_citation_pdf_viewer"] = pcv.render_citation_pdf_viewer
     g["render_response_with_citation_actions"] = pcv.render_response_with_citation_actions
 
-    g["require_login"] = a0.require_login
-    g["require_verified_email"] = a0.require_verified_email
-    g["require_allowed_domain"] = a0.require_allowed_domain
     g["display_user_profile"] = a0.display_user_profile
     g["get_user_email"] = a0.get_user_email
     g["get_user_attribute"] = a0.get_user_attribute
     g["is_user_logged_in"] = a0.is_user_logged_in
-    g["render_guest_email_gate"] = landing.render_guest_email_gate
+    g["require_authenticated_hays_user"] = ident.require_authenticated_hays_user
+    g["is_admin"] = ident.is_admin
+    g["render_document_picker"] = cui.render_document_picker
     g["render_hays_app_header"] = landing.render_hays_app_header
 
     g["create_log_entry"] = nu.create_log_entry
@@ -445,7 +443,7 @@ def _render_sidebar(
 
     with st.expander("Tools", expanded=False):
         st.caption(
-            "Spec Checklist — auto-fill from the same uploaded PDF(s)."
+            "Spec Checklist — auto-fill from the selected specification."
         )
         if st.button(
             "Spec Checklist",
@@ -455,9 +453,12 @@ def _render_sidebar(
         ):
             st.switch_page("pages/spec_checklist.py")
         if checklist_nav_disabled:
-            st.caption(
-                "Wait for PDF upload to finish before opening Spec Checklist."
-            )
+            st.caption("Select a published document before opening Spec Checklist.")
+        if is_admin():
+            if st.button("Admin catalog", key="nav_admin", width="stretch"):
+                st.switch_page("pages/admin.py")
+            if st.button("Admin analytics", key="nav_admin_analytics", width="stretch"):
+                st.switch_page("pages/admin_analytics.py")
 
     with st.expander("About", expanded=False):
         st.markdown(about)
@@ -561,8 +562,7 @@ def main():
         layout="wide",
         initial_sidebar_state="expanded",
     )
-    if not render_guest_email_gate():
-        st.stop()
+    require_authenticated_hays_user()
 
     utils.app_state.bootstrap()
     utils.ui_theme.inject_gpt_inspired_layout_css()
@@ -609,7 +609,6 @@ def main():
     utils.chat_threads.refresh_thread_list(current_user_email)
 
     init_pdf_session_state()
-    process_pending_pdf_uploads()
 
     with st.sidebar:
         history_actions_disabled = bool(
@@ -643,7 +642,7 @@ def main():
 def _render_chat_column(current_user_email: str) -> None:
     """Header, scrollable transcript, and a prompt bar that stays under the transcript."""
     render_hays_app_header()
-    render_pdf_uploader()
+    render_document_picker()
     _consume_sample_question()
     _render_chat_transcript(current_user_email)
     _render_chat_prompt_bar()
@@ -686,6 +685,7 @@ def _render_saved_messages() -> None:
             if role == "assistant":
                 render_response_with_citation_actions(message_clean, f"message_{i}")
                 _render_search_note(message_data)
+                _render_cost_caption(message_data)
                 has_log_entry = assistant_counter in st.session_state.log_entry_ids
                 feedback_buttons_fragment(
                     assistant_counter, assistant_counter, has_log_entry,
@@ -701,6 +701,18 @@ def _render_search_note(message_data: tuple) -> None:
     note = message_data[3] if len(message_data) > 3 else None
     if note:
         st.caption(replace_dollar_with_fullwidth(note))
+
+
+def _render_cost_caption(message_data: tuple) -> None:
+    """Estimated AI API cost for this assistant turn, when recorded."""
+    cost = message_data[4] if len(message_data) > 4 else None
+    caption = None
+    if isinstance(cost, dict):
+        caption = cost.get("caption")
+    elif isinstance(cost, str) and "cost" in cost.lower():
+        caption = cost
+    if caption:
+        st.caption(replace_dollar_with_fullwidth(caption))
 
 
 def _display_message(role: str, message: str) -> str:
@@ -735,7 +747,10 @@ def _render_pending_response(current_user_email: str) -> None:
                 return
 
             search_note = st.session_state.pop("last_search_note", None)
-            st.session_state.messages.append(("assistant", final_response_clean, None, search_note))
+            cost_info = st.session_state.pop("last_response_cost", None)
+            st.session_state.messages.append(
+                ("assistant", final_response_clean, None, search_note, cost_info)
+            )
             new_qa_index = sum(1 for m in st.session_state.messages if m[0] == "assistant") - 1
             new_log_id = st.session_state.pop("last_log_id", None)
             if new_log_id:
@@ -750,6 +765,7 @@ def _render_pending_response(current_user_email: str) -> None:
                 f"message_{new_msg_index}",
             )
             _render_search_note(st.session_state.messages[-1])
+            _render_cost_caption(st.session_state.messages[-1])
             feedback_buttons_fragment(
                 new_qa_index, new_qa_index, has_log_entry,
                 message_index=new_msg_index, questions=questions,
@@ -788,7 +804,7 @@ def _render_chat_prompt_bar() -> None:
         [8, 1.6], gap="small", vertical_alignment="bottom"
     )
     with chat_input_col:
-        user_prompt = st.chat_input("Ask about the uploaded specification PDF(s)…")
+        user_prompt = st.chat_input("Ask about the selected specification…")
     with chat_clear_col:
         st.button(
             "Clear Chat",
