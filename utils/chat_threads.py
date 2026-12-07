@@ -166,7 +166,6 @@ def clear_local_chat_state(default_kb_on: bool = True) -> None:
     del default_kb_on  # retained for call-site compatibility
     st.session_state["messages"] = []
     st.session_state.pop("chat_history", None)
-    st.session_state["collected_answers"] = []
     st.session_state["log_entry_ids"] = {}
     st.session_state["feedback_states"] = {}
     st.session_state.pop("last_log_id", None)
@@ -185,7 +184,6 @@ def hydrate_thread(thread: dict[str, Any]) -> None:
         or thread.get("messages")
         or []
     )
-    st.session_state["collected_answers"] = []
     st.session_state["log_entry_ids"] = _log_entry_ids_from_json(
         thread.get("log_entry_ids") or {}
     )

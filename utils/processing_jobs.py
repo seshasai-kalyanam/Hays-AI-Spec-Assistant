@@ -14,6 +14,7 @@ from psycopg2.extras import RealDictCursor
 
 from utils.audit import write_audit
 from utils.catalog import (
+    LIFECYCLE_DELETING,
     LIFECYCLE_FAILED,
     LIFECYCLE_PROCESSED,
     LIFECYCLE_PROCESSING,
@@ -60,7 +61,7 @@ def update_job(
         params.append(status)
         if status == "processing":
             sets.append("started_at = COALESCE(started_at, now())")
-        if status in {"processed", "failed"}:
+        if status in {"processed", "failed", "cancelled"}:
             sets.append("finished_at = now()")
     if progress_fraction is not None:
         sets.append("progress_fraction = %s")
@@ -114,6 +115,13 @@ def claim_next_job(*, include_processing: bool = False) -> dict[str, Any] | None
                 WITH next_job AS (
                     SELECT id FROM "{t['document_processing']}"
                     WHERE {where}
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM "{t['document_versions']}" v
+                        JOIN "{t['catalog_documents']}" d ON d.id = v.document_id
+                        WHERE v.id = "{t['document_processing']}".version_id
+                          AND d.lifecycle_status = '{LIFECYCLE_DELETING}'
+                    )
                     ORDER BY created_at
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -212,6 +220,10 @@ def run_job(job: dict[str, Any], *, on_progress: ProgressFn | None = None) -> di
             on_progress(message, fraction)
 
     try:
+        current = get_catalog_document(document_id)
+        if not current or current.get("lifecycle_status") == LIFECYCLE_DELETING:
+            update_job(job_pk, status="cancelled", progress_message="Document is being deleted")
+            return {"cancelled": True}
         set_document_lifecycle(document_id, LIFECYCLE_PROCESSING)
         report("Starting…", 0.02)
 
@@ -275,6 +287,14 @@ def run_job(job: dict[str, Any], *, on_progress: ProgressFn | None = None) -> di
             on_progress=lambda message, fraction: report(message, 0.05 + 0.9 * fraction),
             on_embed_usage=_record_ingest,
         )
+        live = get_catalog_document(document_id)
+        if not live or live.get("lifecycle_status") == LIFECYCLE_DELETING:
+            update_job(
+                job_pk,
+                status="cancelled",
+                progress_message="Stopped because the document is being deleted",
+            )
+            return {"cancelled": True}
         update_version_index(
             version_id,
             vector_document_id=str(result["document_id"]),
@@ -287,7 +307,9 @@ def run_job(job: dict[str, Any], *, on_progress: ProgressFn | None = None) -> di
         update_job(job_pk, status="processed", progress_fraction=1.0, progress_message="Indexed")
         return {"reused": bool(result.get("reused")), "vector_document_id": str(result["document_id"])}
     except Exception as exc:
-        set_document_lifecycle(document_id, LIFECYCLE_FAILED)
+        current = get_catalog_document(document_id)
+        if current and current.get("lifecycle_status") != LIFECYCLE_DELETING:
+            set_document_lifecycle(document_id, LIFECYCLE_FAILED)
         update_job(
             job_pk,
             status="failed",

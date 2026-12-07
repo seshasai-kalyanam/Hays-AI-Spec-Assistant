@@ -46,6 +46,9 @@ def tables() -> dict[str, str]:
         "schema_meta": f"{p}_schema_meta",
         "vector_documents": f"{p}_documents",
         "vector_chunks": f"{p}_chunks",
+        "model_publications": f"{p}_model_publications",
+        "response_collections": f"{p}_response_collections",
+        "deletion_jobs": f"{p}_deletion_jobs",
     }
 
 
@@ -282,6 +285,57 @@ CREATE INDEX IF NOT EXISTS "{t['audit_logs']}_actor_idx"
 CREATE INDEX IF NOT EXISTS "{t['audit_logs']}_action_idx"
     ON "{t['audit_logs']}" (action, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS "{t['model_publications']}" (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    version INTEGER NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'openai',
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    published_by UUID NULL,
+    published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    is_current BOOLEAN NOT NULL DEFAULT true
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "{t['model_publications']}_current_idx"
+    ON "{t['model_publications']}" (is_current)
+    WHERE is_current;
+
+CREATE TABLE IF NOT EXISTS "{t['response_collections']}" (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    app_user_id UUID NOT NULL REFERENCES "{t['users']}"(id),
+    entry_id TEXT NOT NULL,
+    question TEXT NULL,
+    prompt TEXT NULL,
+    answer TEXT NOT NULL,
+    catalog_document_id UUID NULL,
+    document_version_id UUID NULL,
+    filename TEXT NULL,
+    citations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source_message_index INTEGER NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (app_user_id, entry_id)
+);
+
+CREATE INDEX IF NOT EXISTS "{t['response_collections']}_user_idx"
+    ON "{t['response_collections']}" (app_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS "{t['deletion_jobs']}" (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    target_type TEXT NOT NULL,
+    target_id UUID NOT NULL,
+    status TEXT NOT NULL,
+    actor_user_id UUID NULL,
+    summary JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+    counts JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+    error_text TEXT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS "{t['deletion_jobs']}_target_idx"
+    ON "{t['deletion_jobs']}" (target_type, target_id, created_at DESC);
+
 INSERT INTO "{t['schema_meta']}" (version)
 VALUES ({SCHEMA_VERSION})
 ON CONFLICT (version) DO NOTHING;
@@ -315,6 +369,16 @@ WHERE NOT EXISTS (
 """
 
 
+def _alter_usage_columns_sql() -> str:
+    """Non-destructive columns. Usage and cost rows are never dropped."""
+    t = tables()
+    usage = t["ai_usage"]
+    return f"""
+ALTER TABLE "{usage}" ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NULL;
+ALTER TABLE "{usage}" ADD COLUMN IF NOT EXISTS processing_job_ref TEXT NULL;
+"""
+
+
 def ensure_app_schema() -> None:
     """Create catalog/identity/usage tables once per process. Non-destructive."""
     global _schema_ready
@@ -327,6 +391,7 @@ def ensure_app_schema() -> None:
         with conn.cursor() as cur:
             cur.execute(_sql())
             cur.execute(_alter_chat_threads_sql(get_chat_threads_table_name()))
+            cur.execute(_alter_usage_columns_sql())
             cur.execute(_seed_embedding_price_sql())
         conn.commit()
         _schema_ready = True

@@ -36,8 +36,10 @@ def _find_saved_index(source_message_index: int | None) -> int | None:
     """Return the index in ``collected_answers`` for this assistant message, or None."""
     if source_message_index is None:
         return None
+    from utils.collections import unpack_collected_entry
+
     for i, ans in enumerate(st.session_state.get("collected_answers", [])):
-        if len(ans) >= 5 and ans[4] == source_message_index:
+        if unpack_collected_entry(ans)[4] == source_message_index:
             return i
     return None
 
@@ -167,14 +169,32 @@ def feedback_buttons_fragment(
                     prev_clean = _find_preceding_user_prompt_clean(message_index)
                     question_set = set(questions) if questions else set()
                     entry_id = uuid.uuid4().hex
-                    if prev_clean and prev_clean in question_set:
-                        st.session_state.collected_answers.append(
-                            (prev_clean, prev_clean, assistant_msg, entry_id, message_index)
+                    question = prev_clean if prev_clean and prev_clean in question_set else None
+                    from utils.collections import build_collection_entry, replace_user_collections
+                    from utils.identity import current_user
+
+                    active = st.session_state.get("active_catalog_document") or {}
+                    filename = active.get("display_filename") or (
+                        (st.session_state.get("loaded_pdf_names") or [None])[0]
+                    )
+                    pdf_bytes = (st.session_state.get("pdf_viewer_files_by_upload") or {}).get(filename)
+                    st.session_state.collected_answers.append(
+                        build_collection_entry(
+                            question=question,
+                            prompt=prev_clean,
+                            answer=assistant_msg,
+                            entry_id=entry_id,
+                            message_index=message_index,
+                            filename=filename,
+                            pdf_bytes=pdf_bytes,
+                            catalog_document_id=str(active["id"]) if active.get("id") else st.session_state.get("catalog_document_id"),
+                            document_version_id=st.session_state.get("active_document_version_id"),
+                            known_filenames=list(st.session_state.get("loaded_pdf_names") or []),
                         )
-                    else:
-                        st.session_state.collected_answers.append(
-                            (None, prev_clean, assistant_msg, entry_id, message_index)
-                        )
+                    )
+                    user = current_user() or {}
+                    if user.get("id"):
+                        replace_user_collections(str(user["id"]), st.session_state.collected_answers)
                     st.rerun()
             else:
                 if st.button(
@@ -190,6 +210,12 @@ def feedback_buttons_fragment(
                         logger.exception(
                             "collected_answers.pop failed for saved_idx=%s", saved_idx
                         )
+                    from utils.collections import replace_user_collections
+                    from utils.identity import current_user
+
+                    user = current_user() or {}
+                    if user.get("id"):
+                        replace_user_collections(str(user["id"]), st.session_state.collected_answers)
                     st.rerun()
 
     except Exception:

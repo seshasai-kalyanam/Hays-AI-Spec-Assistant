@@ -19,15 +19,22 @@ from utils.auth0_utils import (
 from utils.catalog_ui import render_document_picker
 from utils.identity import is_admin, require_authenticated_hays_user
 from utils.config_vars import (
-    CHAT_MODELS,
-    DEFAULT_CHAT_MODEL,
-    OPENAI_PRO_MODEL,
     about,
     system_prompt,
 )
+from utils.llm_prompts import OPENAI_DEFAULT_MODEL, OPENAI_FAST_MODEL, OPENAI_PRO_MODEL
+from utils.model_settings import astra_is_published, resolve_chat_model
 from utils.login_landing import (
     load_privacy_policy_text,
     render_hays_app_header,
+)
+from utils.collections import (
+    entry_citations,
+    iter_export_images,
+    markdown_export,
+    render_citation_png,
+    replace_user_collections,
+    unpack_collected_entry,
 )
 from utils.docx_utils import convert_md_to_docx, get_docx_bytes
 from utils.feedback_ui import feedback_buttons_fragment
@@ -116,7 +123,6 @@ def _reload_project_modules():
 
     g["DEFAULT_CHAT_MODEL"] = cv.DEFAULT_CHAT_MODEL
     g["CHAT_MODELS"] = cv.CHAT_MODELS
-    g["OPENAI_PRO_MODEL"] = cv.OPENAI_PRO_MODEL
     g["format_llm_error"] = le.format_llm_error
     g["system_prompt"] = cv.system_prompt
     g["about"] = cv.about
@@ -130,6 +136,7 @@ def _reload_project_modules():
 
     g["append_user_message"] = gp.append_user_message
     g["generate_llm_response"] = gp.generate_llm_response
+    g["_selected_chat_model"] = gp._selected_chat_model
     g["get_attachment_names_for_log"] = gp.get_attachment_names_for_log
     g["pdf_checklist_nav_disabled"] = gp.pdf_checklist_nav_disabled
     g["init_pdf_session_state"] = gp.init_pdf_session_state
@@ -283,10 +290,13 @@ def _render_collected_responses_fragment() -> None:
         with clear_col:
             if st.button("Clear Responses", type="secondary", key="clear_answers_col", width="stretch"):
                 st.session_state.collected_answers = []
+                st.session_state.pop("pending_evidence_zip", None)
+                st.session_state.pop("pending_evidence_png", None)
+                _persist_collections()
 
         # Display collected answers with edit capability
         for i, entry in enumerate(st.session_state.collected_answers):
-            question_title, prompt, answer, entry_id, _source_msg_idx = _unpack_collected_entry(entry)
+            question_title, prompt, answer, entry_id, _source_msg_idx = unpack_collected_entry(entry)
             if question_title:
                 st.markdown(f"### {question_title}")
             else:
@@ -312,9 +322,15 @@ def _render_collected_responses_fragment() -> None:
                 if st.button("Save Edits",
                            key=f"save_edit_{entry_id}",
                            width="stretch"):
-                    st.session_state.collected_answers[i] = (
-                        question_title, prompt, edited_answer, entry_id, _source_msg_idx
-                    )
+                    if isinstance(entry, dict):
+                        updated = dict(entry)
+                        updated["answer"] = edited_answer
+                        st.session_state.collected_answers[i] = updated
+                    else:
+                        st.session_state.collected_answers[i] = (
+                            question_title, prompt, edited_answer, entry_id, _source_msg_idx
+                        )
+                    _persist_collections()
                     st.success("Edit saved!")
             with btn_col2:
                 if st.button("Delete",
@@ -322,6 +338,35 @@ def _render_collected_responses_fragment() -> None:
                            help="Delete this response",
                            width="stretch"):
                     st.session_state.collected_answers.pop(i)
+                    _persist_collections()
+            for citation in entry_citations(entry):
+                citation_id = citation.get("citation_id") or entry_id
+                label = citation.get("line") or f"Page {citation.get('page')}"
+                if not citation.get("document_version_id"):
+                    st.caption(f"{label} — evidence unavailable for this older saved response.")
+                    continue
+                if st.button(
+                    "Download evidence",
+                    key=f"evidence_{citation_id}",
+                    width="content",
+                ):
+                    png, status = render_citation_png(citation)
+                    if png:
+                        st.session_state["pending_evidence_png"] = {
+                            "name": f"{citation_id}_p{citation.get('page')}.png",
+                            "bytes": png,
+                        }
+                    else:
+                        st.caption(status)
+            pending = st.session_state.get("pending_evidence_png")
+            if pending and str(pending.get("name", "")).startswith(str(entry_id)):
+                st.download_button(
+                    "Save evidence PNG",
+                    data=pending["bytes"],
+                    file_name=pending["name"],
+                    mime="image/png",
+                    key=f"download_evidence_{entry_id}",
+                )
 
         # Download buttons with consistent spacing
         if st.session_state.collected_answers:
@@ -329,13 +374,7 @@ def _render_collected_responses_fragment() -> None:
 
             # Markdown download
             with dl_col1:
-                collected_text = "\n".join([
-                    f"### {qt if qt else prompt}\n\n{a}\n\n---"
-                    for qt, prompt, a, _eid, _src in (
-                        _unpack_collected_entry(item)
-                        for item in st.session_state.collected_answers
-                    )
-                ])
+                collected_text = markdown_export(st.session_state.collected_answers)
                 st.download_button(
                     label="Download as Markdown",
                     data=collected_text,
@@ -359,9 +398,32 @@ def _render_collected_responses_fragment() -> None:
                     )
                 else:
                     st.warning("Word export is unavailable for these responses. Markdown export is still available.")
+            if st.button("Prepare evidence ZIP", key="prepare_evidence_zip"):
+                images = iter_export_images(st.session_state.collected_answers)
+                from utils.collections import build_evidence_zip
+
+                st.session_state["pending_evidence_zip"] = build_evidence_zip(
+                    st.session_state.collected_answers, images
+                )
+            if st.session_state.get("pending_evidence_zip"):
+                st.download_button(
+                    "Download evidence ZIP",
+                    data=st.session_state["pending_evidence_zip"],
+                    file_name="specification_responses_evidence.zip",
+                    mime="application/zip",
+                    key="download_collected_evidence_zip",
+                )
 
 def replace_dollar_with_fullwidth(text):
     return text.replace('$', '＄')
+
+
+def _persist_collections() -> None:
+    from utils.identity import current_user
+
+    user = current_user() or {}
+    if user.get("id"):
+        replace_user_collections(str(user["id"]), st.session_state.get("collected_answers") or [])
 
 
 def _new_collected_entry_id() -> str:
@@ -369,22 +431,16 @@ def _new_collected_entry_id() -> str:
 
 
 def _unpack_collected_entry(entry: tuple) -> tuple:
-    """Return (question_title, prompt, answer, entry_id, source_message_index)."""
-    if len(entry) >= 5:
-        return entry[0], entry[1], entry[2], entry[3], entry[4]
-    if len(entry) == 4:
-        return entry[0], entry[1], entry[2], entry[3], None
-    if len(entry) == 3:
-        return entry[0], entry[1], entry[2], _new_collected_entry_id(), None
-    question, answer = entry[0], entry[1]
-    prompt = question if question else "Follow-up"
-    return question, prompt, answer, _new_collected_entry_id(), None
+    return unpack_collected_entry(entry)
 
 
 def _migrate_collected_answers(items: list) -> list:
     """Normalize collected answers to 5-tuple with stable entry_id."""
     migrated = []
     for item in items:
+        if isinstance(item, dict):
+            migrated.append(item)
+            continue
         if len(item) >= 5:
             migrated.append(item)
         elif len(item) == 4:
@@ -477,16 +533,19 @@ def _render_sidebar(
 
 
 def _render_chat_model_settings() -> None:
-    """Sidebar model picker for OpenAI chat answers."""
-    st.session_state.selected_model = st.selectbox(
-        "Model",
-        CHAT_MODELS,
-        index=CHAT_MODELS.index(st.session_state.selected_model),
-        help=(
-            f"Default: **{DEFAULT_CHAT_MODEL}**. "
-            f"**{OPENAI_PRO_MODEL}** is optional for deeper reasoning (slower, higher cost)."
-        ),
-    )
+    """Sol or Terra for each user. Astra is published from the admin page."""
+    user_models = [OPENAI_DEFAULT_MODEL, OPENAI_FAST_MODEL]
+    if st.session_state.get("selected_model") not in user_models:
+        st.session_state.selected_model = OPENAI_DEFAULT_MODEL
+    if astra_is_published():
+        st.caption(f"Astra (**{OPENAI_PRO_MODEL}**) is published for every user.")
+    else:
+        st.session_state.selected_model = st.selectbox(
+            "Model",
+            user_models,
+            index=user_models.index(st.session_state.selected_model),
+            help=f"Default: **{OPENAI_DEFAULT_MODEL}**.",
+        )
 
 
 def _neon_log(user_prompt, llm_response_snippet):
@@ -498,7 +557,7 @@ def _neon_log(user_prompt, llm_response_snippet):
             user_nickname=get_user_attribute("nickname"),
             user_prompt=user_prompt,
             llm_response_snippet=llm_response_snippet,
-            model=st.session_state.get("selected_model", DEFAULT_CHAT_MODEL),
+            model=resolve_chat_model(st.session_state.get("selected_model")),
             attachment_names=get_attachment_names_for_log(),
         )
     except Exception:
@@ -567,9 +626,6 @@ def main():
     utils.app_state.bootstrap()
     utils.ui_theme.inject_gpt_inspired_layout_css()
 
-    if st.session_state.get("selected_model") not in CHAT_MODELS:
-        st.session_state.selected_model = DEFAULT_CHAT_MODEL
-
     # Initialize session state variables
     if 'messages' not in st.session_state:
         st.session_state.messages = []
@@ -577,7 +633,7 @@ def main():
         st.session_state.collected_answers = []
     st.session_state.pop("chat_history", None)
     # Initialize system prompt if not already present
-    if 'system_prompt' not in st.session_state:
+    if st.session_state.get("system_prompt") != system_prompt:
         st.session_state.system_prompt = system_prompt
 
     if "collected_answers" in st.session_state and not st.session_state.get(
@@ -588,8 +644,17 @@ def main():
         )
         st.session_state._migrated_collected_answers = True
 
+    if not st.session_state.get("_collections_loaded"):
+        from utils.identity import current_user
+        from utils.collections import load_user_collections
+
+        user = current_user() or {}
+        if user.get("id") and not st.session_state.collected_answers:
+            st.session_state.collected_answers = load_user_collections(str(user["id"]))
+        st.session_state._collections_loaded = True
+
     current_user_email = get_user_email() or ""
-    current_model = st.session_state.get("selected_model")
+    current_model = resolve_chat_model(st.session_state.get("selected_model"))
 
     utils.chat_threads.apply_initial_blank_state()
     utils.chat_threads.consume_pending_actions(

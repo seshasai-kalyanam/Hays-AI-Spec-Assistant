@@ -7,9 +7,17 @@ from decimal import Decimal, InvalidOperation
 import streamlit as st
 
 from utils.ai_usage import list_prices, upsert_model_price
+from utils.deletion import (
+    document_impact,
+    permanently_delete_document,
+    permanently_delete_project,
+    project_impact,
+)
 from utils.catalog import (
+    LIFECYCLE_DELETING,
     STATUS_ACTIVE,
     STATUS_ARCHIVED,
+    STATUS_DELETING,
     STATUS_INACTIVE,
     archive_document,
     create_department,
@@ -123,6 +131,10 @@ def render_admin_projects() -> None:
 
     for row in list_projects(dept_id, include_archived=True, for_admin=True):
         with st.expander(f"{row['name']} ({row['status']})", expanded=False):
+            if row["status"] == STATUS_DELETING or is_super_admin():
+                _render_project_delete(row)
+            if row["status"] == STATUS_DELETING:
+                continue
             new_name = st.text_input("Name", value=row["name"], key=f"proj_name_{row['id']}")
             new_num = st.text_input(
                 "Project number",
@@ -293,6 +305,8 @@ def render_admin_documents() -> None:
                 type=["pdf"],
                 key=f"replace_{doc['id']}",
             )
+            if is_super_admin():
+                _render_document_delete(doc)
             if replacement and st.button("Queue replacement", key=f"replace_go_{doc['id']}"):
                 try:
                     replace_document_file(
@@ -302,6 +316,93 @@ def render_admin_documents() -> None:
                     st.success("Replacement queued and processing started.")
                 except Exception as exc:
                     st.error(str(exc))
+
+
+def _render_project_delete(row: dict) -> None:
+    if not is_super_admin():
+        if row.get("status") == STATUS_DELETING:
+            st.caption("This project is being deleted.")
+        return
+    project_id = str(row["id"])
+    pending = st.session_state.get("pending_project_delete") == project_id
+    if row.get("status") == STATUS_DELETING:
+        st.warning("Deletion did not finish. The project is already hidden from users.")
+        if st.button("Retry delete", key=f"retry_proj_{project_id}"):
+            _run_project_delete(project_id)
+        return
+    if st.button("Delete project", key=f"del_proj_{project_id}"):
+        st.session_state["pending_project_delete"] = project_id
+        pending = True
+    if not pending:
+        return
+    impact = project_impact(project_id)
+    st.warning(
+        f"Permanently delete {impact['label']}: {impact['document_count']} document(s), "
+        f"{impact['version_count']} version(s), including failed and unfinished uploads. "
+        "Saved questions and cost history stay. Source evidence becomes unavailable."
+    )
+    if st.button("Confirm permanent delete", key=f"confirm_proj_{project_id}"):
+        _run_project_delete(project_id)
+    if st.button("Cancel", key=f"cancel_proj_{project_id}"):
+        st.session_state.pop("pending_project_delete", None)
+
+
+def _render_document_delete(doc: dict) -> None:
+    if not is_super_admin():
+        return
+    document_id = str(doc["id"])
+    if doc.get("lifecycle_status") == LIFECYCLE_DELETING:
+        st.warning("Deletion did not finish. The document is already hidden from users.")
+        if st.button("Retry delete", key=f"retry_doc_{document_id}"):
+            _run_document_delete(document_id)
+        return
+    if st.button("Delete document", key=f"del_doc_{document_id}"):
+        st.session_state["pending_document_delete"] = document_id
+    if st.session_state.get("pending_document_delete") != document_id:
+        return
+    impact = document_impact(document_id)
+    st.warning(
+        f"Permanently delete {impact['label']} ({impact['version_count']} version(s)), "
+        "including the PDF, extracted text, and search index. "
+        "Saved questions and cost history stay. Source evidence becomes unavailable."
+    )
+    if st.button("Confirm permanent delete", key=f"confirm_doc_{document_id}"):
+        _run_document_delete(document_id)
+    if st.button("Cancel", key=f"cancel_doc_{document_id}"):
+        st.session_state.pop("pending_document_delete", None)
+
+
+def _run_document_delete(document_id: str) -> None:
+    try:
+        with st.spinner("Deleting document…"):
+            result = permanently_delete_document(document_id)
+        st.session_state.pop("pending_document_delete", None)
+        counts = result.get("counts") or {}
+        st.session_state["admin_doc_flash"] = (
+            f"Deleted document. Removed {counts.get('documents', 0)} record(s), "
+            f"{counts.get('blobs', 0)} file(s), {counts.get('vectors', 0)} index entr(ies)."
+        )
+        st.rerun()
+    except AuthorizationError as exc:
+        st.error(str(exc))
+    except Exception as exc:
+        st.error(f"Delete failed. The document stays hidden. Retry: {exc}")
+
+
+def _run_project_delete(project_id: str) -> None:
+    try:
+        with st.spinner("Deleting project…"):
+            result = permanently_delete_project(project_id)
+        st.session_state.pop("pending_project_delete", None)
+        counts = result.get("counts") or {}
+        st.session_state["admin_doc_flash"] = (
+            f"Deleted project and {counts.get('documents', 0)} document(s)."
+        )
+        st.rerun()
+    except AuthorizationError as exc:
+        st.error(str(exc))
+    except Exception as exc:
+        st.error(f"Delete failed. The project stays hidden. Retry: {exc}")
 
 
 def render_admin_jobs() -> None:
@@ -441,9 +542,30 @@ def render_admin_pricing() -> None:
         )
 
 
+def _render_astra_publish() -> None:
+    """Super Admin only. publish_chat_config checks the role again on the server."""
+    from utils.llm_prompts import OPENAI_DEFAULT_MODEL, OPENAI_PRO_MODEL
+    from utils.model_settings import astra_is_published, publish_chat_config
+
+    require_super_admin()
+    st.subheader("Chat model")
+    if astra_is_published():
+        st.caption(f"Astra ({OPENAI_PRO_MODEL}) is published for every user.")
+        if st.button("Use standard models", key="admin_unpublish_astra"):
+            publish_chat_config(OPENAI_DEFAULT_MODEL, "low")
+            st.rerun()
+        return
+    st.caption("Users choose Sol or Terra. Publish Astra to switch every user to Astra.")
+    if st.button("Publish Astra", key="admin_publish_astra"):
+        publish_chat_config(OPENAI_PRO_MODEL, "low")
+        st.rerun()
+
+
 def render_admin_home() -> None:
     actor = _actor()
     st.caption(f"Signed in as {actor.get('email')} · admin access is re-checked on every action.")
+    if is_super_admin(actor):
+        _render_astra_publish()
     tabs = ["Departments", "Projects", "Documents", "Jobs"]
     if is_super_admin(actor):
         tabs.extend(["Permissions", "Pricing"])

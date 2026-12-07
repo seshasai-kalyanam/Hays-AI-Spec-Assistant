@@ -374,15 +374,46 @@ def _burn_highlights(
         target.close()
 
 
-def build_highlighted_pdf(
+COORDINATE_SYSTEM = "pdf_pt_top_left"
+
+
+def locate_highlight_boxes(
     pdf_bytes: bytes,
     pages: list[int],
     claims: list[str],
     section: str | None = None,
-) -> HighlightResult | None:
-    """Highlight the evidence for ``claims`` on ``pages`` (one-based). None when nothing matched."""
+) -> list[dict]:
+    """Highlight rectangles for claims. Empty when nothing matches. Nothing is stored."""
     if not pdf_bytes or not pages or not claims:
-        return None
+        return []
+    located = _locate_boxes(pdf_bytes, pages, claims, section)
+    if not located:
+        return []
+    boxes_by_page, heights = located
+    regions: list[dict] = []
+    for number, entries in boxes_by_page.items():
+        page_height = heights[number]
+        for (left, bottom, right, top), kind in entries:
+            regions.append(
+                {
+                    "page": number,
+                    "x": round(left, 2),
+                    "y": round(page_height - top, 2),
+                    "width": round(max(right - left, 0.0), 2),
+                    "height": round(max(top - bottom, 0.0), 2),
+                    "kind": kind,
+                    "coordinate_system": COORDINATE_SYSTEM,
+                }
+            )
+    return regions
+
+
+def _locate_boxes(
+    pdf_bytes: bytes,
+    pages: list[int],
+    claims: list[str],
+    section: str | None,
+) -> tuple[dict[int, list[tuple[list[float], str]]], dict[int, float]] | None:
     source = None
     opened: list = []
     try:
@@ -403,7 +434,6 @@ def build_highlighted_pdf(
         marks = _classify_units(parsed, claims, section)
         if not marks:
             return None
-
         boxes_by_page: dict[int, list[tuple[list[float], str]]] = {}
         for page_units in parsed:
             for index, unit in enumerate(page_units.units):
@@ -413,8 +443,36 @@ def build_highlighted_pdf(
                         boxes_by_page.setdefault(page_units.number, []).append((box, kind))
         if not boxes_by_page:
             return None
+        return boxes_by_page, heights
+    except Exception:
+        return None
+    finally:
+        for handle in reversed(opened):
+            try:
+                handle.close()
+            except Exception:
+                pass
+        if source is not None:
+            source.close()
 
-        ordered = [page_units.number for page_units in parsed]
+
+def build_highlighted_pdf(
+    pdf_bytes: bytes,
+    pages: list[int],
+    claims: list[str],
+    section: str | None = None,
+) -> HighlightResult | None:
+    """Highlight the evidence for ``claims`` on ``pages`` (one-based). None when nothing matched."""
+    if not pdf_bytes or not pages or not claims:
+        return None
+    located = _locate_boxes(pdf_bytes, pages, claims, section)
+    if not located:
+        return None
+    boxes_by_page, heights = located
+    ordered = sorted(boxes_by_page)
+    source = None
+    try:
+        source = pdfium.PdfDocument(pdf_bytes)
         anchor = _scroll_anchor(ordered, boxes_by_page, heights)
         data = _burn_highlights(source, ordered, boxes_by_page)
         counts = {"key": 0, "support": 0}
@@ -425,11 +483,6 @@ def build_highlighted_pdf(
     except Exception:
         return None
     finally:
-        for handle in reversed(opened):
-            try:
-                handle.close()
-            except Exception:
-                pass
         if source is not None:
             source.close()
 

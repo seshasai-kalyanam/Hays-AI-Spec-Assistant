@@ -9,8 +9,6 @@ from streamlit_pdf_viewer import pdf_viewer
 
 from utils.pdf_highlight import HighlightResult, build_highlighted_pdf, claims_for_source
 
-# Bounded height enables the component's internal scroll area (needed when zoomed).
-PDF_VIEWER_HEIGHT_PX = 600
 
 
 @dataclass(frozen=True)
@@ -232,6 +230,20 @@ def _cached_highlight(
     return build_highlighted_pdf(_pdf_bytes, list(pages), list(claims), section or None)
 
 
+def source_is_still_allowed() -> bool:
+    """True when the open catalog document is still published for this user."""
+    document_id = st.session_state.get("catalog_document_id")
+    if not document_id:
+        return bool(st.session_state.get("pdf_viewer_files_by_upload"))
+    try:
+        from utils.catalog import get_published_document_for_user
+
+        get_published_document_for_user(str(document_id))
+        return True
+    except Exception:
+        return False
+
+
 def _open_source(
     pages: list[int], pdf_name: str | None, claims: list[str], section: str
 ) -> None:
@@ -263,9 +275,9 @@ def _open_source(
 
 def _browse_single_page(slider_key: str) -> None:
     """Manual page changes leave the cited range and show one page."""
+    st.session_state.selected_citation_page = int(st.session_state[slider_key])
     st.session_state.selected_citation_pages = [int(st.session_state[slider_key])]
     st.session_state.citation_highlight_claims = []
-    st.session_state.selected_citation_page = int(st.session_state[slider_key])
 
 
 def _split_response_segments(
@@ -357,6 +369,49 @@ def render_response_with_citation_actions(text: str, message_key: str) -> None:
         citation_segment_index += 1
 
 
+def _full_pdf_href() -> str | None:
+    """Same-host link that opens the selected catalog PDF in a new browser tab."""
+    document_id = str(st.session_state.get("catalog_document_id") or "").strip()
+    if not document_id:
+        return None
+    current = str(getattr(st.context, "url", "") or "")
+    root = current.split("?", 1)[0].rstrip("/")
+    for suffix in ("/spec_checklist", "/admin_analytics", "/admin", "/full_pdf"):
+        if root.endswith(suffix):
+            root = root[: -len(suffix)]
+            break
+    if not root:
+        return None
+    version_id = str(st.session_state.get("active_document_version_id") or "").strip()
+    query = f"document_id={document_id}"
+    if version_id:
+        query += f"&version_id={version_id}"
+    return f"{root}/full_pdf?{query}"
+
+
+def _render_full_pdf_actions(filename: str, pdf_bytes: bytes) -> None:
+    href = _full_pdf_href()
+    view_col, download_col = st.columns(2, gap="small")
+    with view_col:
+        if href:
+            st.link_button(
+                "View full PDF",
+                href,
+                help="Open the complete PDF in a new browser tab",
+                width="stretch",
+            )
+    with download_col:
+        st.download_button(
+            "Download PDF",
+            data=pdf_bytes,
+            file_name=filename,
+            mime="application/pdf",
+            key="download_source_pdf",
+            help="Download the complete PDF",
+            width="stretch",
+        )
+
+
 def _render_highlight_legend(highlight: HighlightResult) -> None:
     """One-line key for the highlight colors that are present on the shown pages."""
     parts = []
@@ -390,7 +445,11 @@ def render_pdf_page(pdf_bytes: bytes, filename: str, page: int) -> None:
         for page_number in (st.session_state.get("selected_citation_pages") or [bounded_page])
         if 1 <= int(page_number) <= page_count
     ] or [bounded_page]
-    st.caption(f"Viewing **{filename}**")
+    caption_col, action_col = st.columns([1.4, 1.6], vertical_alignment="center")
+    with caption_col:
+        st.caption(f"Viewing **{filename}**")
+    with action_col:
+        _render_full_pdf_actions(filename, pdf_bytes)
     if len(source_pages) > 1:
         st.caption(f"Source pages {source_pages[0]}–{source_pages[-1]}")
     with st.container(key=f"hays_page_nav_{filename}"):
@@ -466,13 +525,15 @@ def render_citation_pdf_viewer() -> None:
 
     if not loaded_names:
         return
+    if not source_is_still_allowed():
+        st.caption("This source is no longer available.")
+        return
 
     if selected_name not in loaded_names:
         selected_name = loaded_names[0]
         st.session_state.selected_citation_pdf = selected_name
 
     with st.container(border=False, gap="xxsmall"):
-        # st.subheader("PDF Viewer")
         if len(loaded_names) > 1:
             selected_name = st.selectbox(
                 "PDF",

@@ -30,6 +30,8 @@ LIFECYCLE_PROCESSING = "processing"
 LIFECYCLE_PROCESSED = "processed"
 LIFECYCLE_FAILED = "failed"
 LIFECYCLE_ARCHIVED = "archived"
+LIFECYCLE_DELETING = "deleting"
+STATUS_DELETING = "deleting"
 PUBLICATION_UNPUBLISHED = "unpublished"
 PUBLICATION_PUBLISHED = "published"
 MAX_PDF_BYTES = 200 * 1024 * 1024
@@ -365,6 +367,23 @@ def get_published_document_for_user(document_id: str) -> dict[str, Any]:
     if not doc.get("vector_document_id") or not doc.get("blob_id"):
         raise AuthorizationError("This document is missing processed assets.")
     return doc
+
+
+def get_version_evidence_row(version_id: str) -> dict[str, Any] | None:
+    """Version plus current publication. Missing row means the source was deleted."""
+    if not version_id:
+        return None
+    t = tables()
+    return _one(
+        f"""SELECT v.id, v.document_id, v.blob_id, v.version_number,
+                   d.display_filename, d.publication_status, d.lifecycle_status,
+                   p.status AS project_status
+            FROM "{t['document_versions']}" v
+            JOIN "{t['catalog_documents']}" d ON d.id = v.document_id
+            JOIN "{t['projects']}" p ON p.id = d.project_id
+            WHERE v.id = %s""",
+        (version_id,),
+    )
 
 
 def get_blob_bytes(blob_id: str) -> bytes | None:

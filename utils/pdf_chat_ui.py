@@ -10,10 +10,11 @@ import streamlit as st
 from uuid import uuid4
 
 from utils.ai_usage import parse_openai_usage, record_usage, summarize_response
-from utils.config_vars import CHAT_MODELS, DEFAULT_CHAT_MODEL, system_prompt
+from utils.config_vars import system_prompt
+from utils.model_settings import resolve_chat_model
 from utils.identity import current_user
 from utils.llm_errors import format_llm_error
-from utils.llm_prompts import OPENAI_EMBEDDING_MODEL, build_chat_user_message
+from utils.llm_prompts import OPENAI_DEFAULT_MODEL, OPENAI_EMBEDDING_MODEL, build_chat_user_message
 from utils.openai_client import get_cached_openai_client, stream_chat_reply
 from utils.retrieval import format_excerpts, retrieve_for_chat
 from utils.text_cleanup import clean_llm_response
@@ -323,8 +324,8 @@ def _attachment_names() -> str | None:
 
 
 def _selected_chat_model() -> str:
-    model = st.session_state.get("selected_model", DEFAULT_CHAT_MODEL)
-    return model if model in CHAT_MODELS else DEFAULT_CHAT_MODEL
+    """Sol or Terra from Settings. Astra only when a Super Admin has published it."""
+    return resolve_chat_model(st.session_state.get("selected_model", OPENAI_DEFAULT_MODEL))
 
 
 def _extract_query_text(prompt_text: str) -> str:

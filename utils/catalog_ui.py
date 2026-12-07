@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import streamlit as st
+import streamlit.components.v1 as components
 
 from utils.catalog import list_catalog_documents, list_departments, list_projects
+
+_PROJECT_SEARCH = components.declare_component(
+    "hays_project_search",
+    path=str(Path(__file__).resolve().parent / "project_search_frontend"),
+)
 from utils.catalog_session import (
     clear_loaded_document,
     load_published_document,
@@ -17,6 +26,7 @@ def _on_department_change() -> None:
     st.session_state.pop("catalog_document_id", None)
     st.session_state.pop("sel_project", None)
     st.session_state.pop("sel_document", None)
+    st.session_state.pop("project_find", None)
     clear_loaded_document()
 
 
@@ -24,6 +34,39 @@ def _on_project_change() -> None:
     st.session_state.pop("catalog_document_id", None)
     st.session_state.pop("sel_document", None)
     clear_loaded_document()
+
+
+def _apply_project_match() -> None:
+    picked = st.session_state.get("sel_project_match")
+    if not picked:
+        return
+    st.session_state.sel_project = picked
+    _on_project_change()
+
+
+def _matching_project_ids(project_ids: list[str], labels: dict[str, str], query: str) -> list[str]:
+    """Keep projects whose label contains every typed word and number."""
+    tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
+    if not tokens:
+        return list(project_ids)
+    matched = []
+    for pid in project_ids:
+        label = labels.get(pid, "").lower()
+        if all(token in label for token in tokens):
+            matched.append(pid)
+    return matched
+
+
+def _project_search_query(department_id: str) -> str:
+    """Live search text. Each word or number updates the project list while typing."""
+    typed = _PROJECT_SEARCH(
+        value=st.session_state.get("project_find") or "",
+        key=f"project_find_live_{department_id}",
+        default="",
+    )
+    text = typed if isinstance(typed, str) else ""
+    st.session_state.project_find = text
+    return text
 
 
 def _apply_chosen_document(chosen: str) -> None:
@@ -89,6 +132,8 @@ def render_document_picker() -> None:
 
     with st.container(border=True, gap="xxsmall", key="hays_spec_picker"):
         st.caption(_project_banner(project_labels, current_project))
+        st.caption("Find project")
+        project_query = _project_search_query(current_dept)
         dept_col, project_col, document_col = st.columns(3, gap="small")
         with dept_col:
             st.selectbox(
@@ -110,16 +155,39 @@ def render_document_picker() -> None:
             clear_loaded_document()
             return
 
+        visible_projects = _matching_project_ids(project_ids, project_labels, project_query)
+        if current_project and st.session_state.get("sel_project") not in project_ids:
+            st.session_state.sel_project = current_project
         with project_col:
-            st.selectbox(
-                "Project",
-                project_ids,
-                index=project_ids.index(current_project),
-                format_func=lambda i: project_labels.get(i, i),
-                key="sel_project",
-                on_change=_on_project_change,
-            )
-            st.session_state.catalog_project_id = st.session_state.sel_project
+            if project_query.strip() and not visible_projects:
+                st.selectbox(
+                    "Project",
+                    [current_project],
+                    index=0,
+                    format_func=lambda i: project_labels.get(i, i),
+                    key="sel_project",
+                    disabled=True,
+                )
+                st.caption("No projects match that search.")
+            elif st.session_state.get("sel_project") not in visible_projects:
+                st.selectbox(
+                    "Project",
+                    visible_projects,
+                    index=0,
+                    format_func=lambda i: project_labels.get(i, i),
+                    key="sel_project_match",
+                    on_change=_apply_project_match,
+                )
+            else:
+                st.selectbox(
+                    "Project",
+                    visible_projects,
+                    index=visible_projects.index(st.session_state.sel_project),
+                    format_func=lambda i: project_labels.get(i, i),
+                    key="sel_project",
+                    on_change=_on_project_change,
+                )
+            st.session_state.catalog_project_id = st.session_state.get("sel_project") or current_project
 
         documents = list_catalog_documents(
             st.session_state.catalog_project_id,

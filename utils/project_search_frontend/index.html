@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <script src="./streamlit-component-lib.js"></script>
+  <style>
+    html, body { margin: 0; background: transparent; }
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      height: 38px;
+      border-radius: 8px;
+      border: 1px solid rgba(128, 128, 128, 0.45);
+      padding: 0 10px;
+      font: 14px sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <input id="q" type="text" placeholder="Search by words or numbers" autocomplete="off" />
+  <script>
+    var input = document.getElementById("q");
+    var timer = null;
+    var sent = null;
+
+    function publish() {
+      var next = input.value;
+      if (next === sent) return;
+      sent = next;
+      Streamlit.setComponentValue(next);
+    }
+
+    function onRender(event) {
+      var detail = event.detail || {};
+      var theme = detail.theme || {};
+      if (theme.textColor) input.style.color = theme.textColor;
+      if (theme.secondaryBackgroundColor) input.style.background = theme.secondaryBackgroundColor;
+      var incoming = (detail.args && detail.args.value) || "";
+      if (document.activeElement !== input && input.value !== incoming) {
+        input.value = incoming;
+        sent = incoming;
+      }
+      Streamlit.setFrameHeight(42);
+    }
+
+    Streamlit.events.addEventListener(Streamlit.RENDER_EVENT, onRender);
+    Streamlit.setComponentReady();
+    input.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(publish, 80);
+    });
+  </script>
+</body>
+</html>

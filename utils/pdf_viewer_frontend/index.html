@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <script src="./streamlit-component-lib.js?v=1"></script>
+  <style>
+    html, body { margin: 0; height: 100%; background: #f4f4f5; font-family: sans-serif; }
+    #bar { height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 12px; }
+    #viewport { position: absolute; top: 28px; left: 0; right: 0; bottom: 0; overflow: auto; }
+    #stack { position: relative; margin: 0 auto; }
+    .page { position: absolute; left: 0; right: 0; margin: 0 auto; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18); }
+    canvas { display: block; width: 100%; height: 100%; }
+    button { font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="bar"><button id="fit" type="button">Fit</button><span id="status"></span></div>
+  <div id="viewport"><div id="stack"></div></div>
+  <script>
+    const viewport = document.getElementById("viewport");
+    const stack = document.getElementById("stack");
+    const status = document.getElementById("status");
+    const state = { pdf: null, token: null, scale: 1, fit: 1, pages: [], rendered: new Set(), drag: null, docKey: "" };
+
+    function ready() {
+      if (!window.Streamlit) return;
+      Streamlit.events.addEventListener(Streamlit.RENDER_EVENT, onRender);
+      Streamlit.setComponentReady();
+    }
+
+    function ensurePdfJs() {
+      if (window.pdfjsLib) return Promise.resolve();
+      if (state.pdfJs) return state.pdfJs;
+      state.pdfJs = new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+        script.onload = function () { resolve(); };
+        script.onerror = function () { reject(new Error("pdfjs")); };
+        document.head.appendChild(script);
+      });
+      return state.pdfJs;
+    }
+
+    function decodeBase64(value) {
+      var binary = atob(value);
+      var bytes = new Uint8Array(binary.length);
+      var block = 32768;
+      for (var offset = 0; offset < binary.length; offset += block) {
+        var slice = binary.substring(offset, Math.min(offset + block, binary.length));
+        for (var i = 0; i < slice.length; i += 1) bytes[offset + i] = slice.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    function pageHeight(index) {
+      return state.pages[index].height * state.scale;
+    }
+
+    function layout() {
+      let top = 8;
+      state.pages.forEach((page) => {
+        page.top = top;
+        page.view.style.top = top + "px";
+        page.view.style.height = pageHeight(page.index) + "px";
+        page.view.style.width = (page.width * state.scale) + "px";
+        top += pageHeight(page.index) + 8;
+      });
+      stack.style.height = top + "px";
+      const width = state.pages.reduce((max, page) => Math.max(max, page.width * state.scale), 0);
+      stack.style.width = width + "px";
+    }
+
+    function visibleIndexes() {
+      const start = viewport.scrollTop;
+      const end = start + viewport.clientHeight;
+      const indexes = [];
+      state.pages.forEach((page) => {
+        const bottom = page.top + pageHeight(page.index);
+        if (bottom >= start - 400 && page.top <= end + 400) indexes.push(page.index);
+      });
+      return indexes;
+    }
+
+    async function paint(index) {
+      const pageInfo = state.pages[index];
+      if (!pageInfo || pageInfo.painting) return;
+      const key = state.scale.toFixed(3);
+      if (pageInfo.painted === key) return;
+      pageInfo.painting = true;
+      try {
+        const pdfPage = await state.pdf.getPage(index + 1);
+        const natural = pdfPage.getViewport({ scale: 1 });
+        if (Math.abs(natural.width - pageInfo.width) > 0.5 || Math.abs(natural.height - pageInfo.height) > 0.5) {
+          pageInfo.width = natural.width;
+          pageInfo.height = natural.height;
+          layout();
+        }
+        const viewportPx = pdfPage.getViewport({ scale: state.scale });
+        const canvas = pageInfo.canvas;
+        canvas.width = viewportPx.width;
+        canvas.height = viewportPx.height;
+        await pdfPage.render({ canvasContext: canvas.getContext("2d"), viewport: viewportPx }).promise;
+        const ctx = canvas.getContext("2d");
+        (pageInfo.highlights || []).forEach((box) => {
+          const x = box.x * state.scale;
+          const y = box.y * state.scale;
+          const w = box.width * state.scale;
+          const h = box.height * state.scale;
+          ctx.fillStyle = box.kind === "support" ? "rgba(110,210,110,0.45)" : "rgba(255,214,0,0.45)";
+          ctx.fillRect(x, y, w, h);
+        });
+        pageInfo.painted = key;
+      } finally {
+        pageInfo.painting = false;
+      }
+    }
+
+    function virtualize() {
+      const needed = new Set(visibleIndexes());
+      state.pages.forEach((page) => {
+        if (!needed.has(page.index)) {
+          page.painted = "";
+          page.canvas.width = 1;
+          page.canvas.height = 1;
+        }
+      });
+      needed.forEach((index) => { paint(index); });
+    }
+
+    function scrollToPage(pageNumber) {
+      const page = state.pages[(pageNumber || 1) - 1];
+      if (!page) return;
+      viewport.scrollTop = page.top;
+      virtualize();
+    }
+
+    async function openPdf(args) {
+      status.textContent = "Opening PDF…";
+      await ensurePdfJs();
+      if (!window.pdfjsLib) {
+        status.textContent = "PDF viewer script did not load.";
+        Streamlit.setComponentValue({ error: "pdfjs" });
+        return;
+      }
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      const bytes = decodeBase64(args.pdf_b64);
+      state.pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+      stack.innerHTML = "";
+      state.pages = [];
+      const highlights = args.highlights || [];
+      const first = await state.pdf.getPage(1);
+      const base = first.getViewport({ scale: 1 });
+      for (let index = 0; index < state.pdf.numPages; index += 1) {
+        const view = document.createElement("div");
+        view.className = "page";
+        const canvas = document.createElement("canvas");
+        view.appendChild(canvas);
+        stack.appendChild(view);
+        state.pages.push({
+          index, width: base.width, height: base.height, top: 0, view, canvas, painted: "", painting: false,
+          highlights: highlights.filter((box) => Number(box.page) === index + 1)
+        });
+      }
+      const fitWidth = Math.max(120, viewport.clientWidth - 16);
+      state.fit = state.pages.length ? fitWidth / state.pages[0].width : 1;
+      state.scale = state.fit;
+      layout();
+      scrollToPage(args.target_page || 1);
+      virtualize();
+      status.textContent = "Ctrl + wheel zoom · drag to pan when zoomed";
+    }
+
+    async function onRender(event) {
+      const args = event.detail.args || {};
+      if (!args.pdf_b64) return;
+      Streamlit.setFrameHeight(args.height || 560);
+      const docKey = String(args.doc_key || args.pdf_b64.length);
+      if (!state.pdf || state.docKey !== docKey) {
+        state.docKey = docKey;
+        state.token = null;
+        try {
+          await openPdf(args);
+        } catch (err) {
+          status.textContent = "Could not open this PDF in the continuous viewer.";
+          Streamlit.setComponentValue({ error: String(err) });
+          return;
+        }
+      } else if (args.highlights && args.highlights.length) {
+        state.pages.forEach((page) => {
+          page.highlights = args.highlights.filter((box) => Number(box.page) === page.index + 1);
+          page.painted = "";
+        });
+        virtualize();
+      }
+      if (args.target_token && args.target_token !== state.token) {
+        state.token = args.target_token;
+        scrollToPage(args.target_page || 1);
+      }
+    }
+
+    document.getElementById("fit").addEventListener("click", () => {
+      const anchor = viewport.scrollTop / Math.max(stack.scrollHeight, 1);
+      state.scale = state.fit;
+      layout();
+      viewport.scrollTop = anchor * stack.scrollHeight;
+      state.pages.forEach((page) => { page.painted = ""; });
+      virtualize();
+    });
+
+    viewport.addEventListener("wheel", (event) => {
+      if (!event.ctrlKey || !state.pages.length) return;
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const offsetX = event.clientX - rect.left + viewport.scrollLeft;
+      const offsetY = event.clientY - rect.top + viewport.scrollTop;
+      const next = Math.min(4, Math.max(state.fit * 0.5, state.scale * (event.deltaY < 0 ? 1.1 : 0.9)));
+      const ratio = next / state.scale;
+      state.scale = next;
+      layout();
+      viewport.scrollLeft = offsetX * ratio - (event.clientX - rect.left);
+      viewport.scrollTop = offsetY * ratio - (event.clientY - rect.top);
+      state.pages.forEach((page) => { page.painted = ""; });
+      virtualize();
+    }, { passive: false });
+
+    viewport.addEventListener("mousedown", (event) => {
+      if (event.button !== 0 || state.scale <= state.fit + 0.02) return;
+      state.drag = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+      viewport.style.cursor = "grabbing";
+      event.preventDefault();
+    });
+    window.addEventListener("mousemove", (event) => {
+      if (!state.drag) return;
+      viewport.scrollLeft = state.drag.left - (event.clientX - state.drag.x);
+      viewport.scrollTop = state.drag.top - (event.clientY - state.drag.y);
+    });
+    window.addEventListener("mouseup", () => {
+      state.drag = null;
+      viewport.style.cursor = state.scale > state.fit + 0.02 ? "grab" : "auto";
+    });
+    viewport.addEventListener("scroll", () => { virtualize(); });
+    ready();
+  </script>
+</body>
+</html>

@@ -22,11 +22,11 @@ from utils.checklist_field_state import (
 from utils.checklist_schema import attach_docx_refs, format_prompt_label
 from utils.config_vars import (
     CHECKLIST_DEFAULT_MODEL,
-    CHECKLIST_MODELS,
     CHECKLIST_TEMPLATE_DOCX,
 )
 from utils.llm_errors import format_llm_error
-from utils.llm_prompts import CHECKLIST_BATCH_SIZE
+from utils.llm_prompts import CHECKLIST_BATCH_SIZE, OPENAI_DEFAULT_MODEL, OPENAI_FAST_MODEL, OPENAI_PRO_MODEL
+from utils.model_settings import astra_is_published
 from utils.openai_client import resolve_openai_api_key
 from utils.pdf_chat_ui import (
     init_pdf_session_state,
@@ -148,16 +148,14 @@ def _footnote_meta_for_export() -> dict:
     return meta
 
 
-def _checklist_model_fallback(usable: list[str]) -> str:
-    if CHECKLIST_DEFAULT_MODEL in usable:
-        return CHECKLIST_DEFAULT_MODEL
-    return usable[0]
-
-
 def _render_model_settings() -> None:
-    usable = list(CHECKLIST_MODELS)
+    """Sol or Terra. Astra is used only after a Super Admin publishes it from Home."""
+    usable = [OPENAI_DEFAULT_MODEL, OPENAI_FAST_MODEL]
     if st.session_state.checklist_selected_model not in usable:
-        st.session_state.checklist_selected_model = _checklist_model_fallback(usable)
+        st.session_state.checklist_selected_model = CHECKLIST_DEFAULT_MODEL
+    if astra_is_published():
+        st.caption(f"Astra (**{OPENAI_PRO_MODEL}**) is published for auto-fill.")
+        return
     st.session_state.checklist_selected_model = st.selectbox(
         "Select Model",
         usable,
@@ -1186,7 +1184,7 @@ def _run_autofill(fields) -> None:
         return
 
     documents = loaded_spec_documents()
-    model = st.session_state.checklist_selected_model
+    model = OPENAI_PRO_MODEL if astra_is_published() else st.session_state.checklist_selected_model
     st.session_state["_checklist_fields_cache"] = fields
     st.session_state.checklist_autofill_log = []
     run_started = time.monotonic()

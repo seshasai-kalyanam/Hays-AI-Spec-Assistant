@@ -163,6 +163,7 @@ def record_usage(
     document_version_id: str | None = None,
     call_status: str = "success",
     is_embedding: bool = False,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     price = active_price(provider, model)
     input_rate = (price or {}).get("input_per_million")
@@ -192,10 +193,10 @@ def record_usage(
                         input_tokens, output_tokens, cached_input_tokens, reasoning_tokens,
                         pricing_id, input_rate_per_million, output_rate_per_million,
                         cached_input_rate_per_million, embedding_rate_per_million,
-                        cost_usd, cost_status, call_status
+                        cost_usd, cost_status, call_status, reasoning_effort
                     ) VALUES (
                         %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                        %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                        %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
                     )
                     ON CONFLICT (call_id) DO NOTHING
                     RETURNING *""",
@@ -222,6 +223,7 @@ def record_usage(
                     cost,
                     cost_status,
                     call_status,
+                    reasoning_effort,
                 ),
             )
             row = cur.fetchone()

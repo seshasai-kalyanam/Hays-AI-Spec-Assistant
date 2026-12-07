@@ -83,11 +83,12 @@ def stream_chat_reply(
     input_messages: list[dict[str, str]],
     *,
     on_usage: Callable[[Any], None] | None = None,
+    reasoning_effort: str | None = None,
 ) -> Generator[str, None, None]:
     """Stream assistant text; yields the accumulated reply after each delta."""
     stream = _create_response(
         client,
-        reasoning_effort=CHAT_REASONING_EFFORT,
+        reasoning_effort=CHAT_REASONING_EFFORT if reasoning_effort is None else reasoning_effort,
         model=model,
         instructions=instructions,
         input=input_messages,
@@ -152,6 +153,8 @@ def generate_checklist_batch(
     excerpts_block: str,
     *,
     system_instruction: str | None = None,
+    reasoning_effort: str | None = None,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> str:
     """Up to 10 checklist fields in one call; returns JSON text with a "fields" array."""
     return generate_json(
@@ -161,6 +164,8 @@ def generate_checklist_batch(
         build_checklist_batch_user_message(fields_payload, excerpts_block),
         CHECKLIST_BATCH_RESPONSE_SCHEMA,
         schema_name="checklist_batch",
+        reasoning_effort=CHECKLIST_REASONING_EFFORT if reasoning_effort is None else reasoning_effort,
+        on_usage=on_usage,
     )
 
 
