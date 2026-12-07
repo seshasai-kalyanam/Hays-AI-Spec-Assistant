@@ -24,7 +24,7 @@ def _render_nav() -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="Admin · Hays Specifications Assistant",
+        page_title="Admin · Hays - Project IQ",
         page_icon="img/favicon.ico",
         layout="wide",
         initial_sidebar_state="expanded",

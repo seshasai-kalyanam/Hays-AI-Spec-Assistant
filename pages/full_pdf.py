@@ -58,7 +58,7 @@ def _load_pdf(document_id: str, version_id: str) -> tuple[str, bytes]:
 
 def main() -> None:
     st.set_page_config(
-        page_title="Full PDF · Hays Specifications Assistant",
+        page_title="Full PDF · Hays - Project IQ",
         page_icon="img/favicon.ico",
         layout="wide",
     )

@@ -616,7 +616,7 @@ def main():
         _reload_project_modules()
 
     st.set_page_config(
-        page_title="Hays Specifications Assistant",
+        page_title="Hays - Project IQ",
         page_icon="img/favicon.ico",
         layout="wide",
         initial_sidebar_state="expanded",

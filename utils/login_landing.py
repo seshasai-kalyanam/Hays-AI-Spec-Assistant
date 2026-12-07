@@ -45,7 +45,7 @@ def render_hays_app_header() -> None:
         <div class="hays-app-header">
             <img src="{hays_logo_data_uri()}" alt="Hays" width="56" />
             <div class="hays-app-header-text">
-                <h3>Hays Specifications Assistant</h3>
+                <h3>Hays - Project IQ</h3>
             </div>
         </div>
         """,

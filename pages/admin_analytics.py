@@ -18,7 +18,7 @@ from utils.ui_theme import inject_gpt_inspired_layout_css
 
 def main() -> None:
     st.set_page_config(
-        page_title="Analytics · Hays Specifications Assistant",
+        page_title="Analytics · Hays - Project IQ",
         page_icon="img/favicon.ico",
         layout="wide",
         initial_sidebar_state="expanded",
